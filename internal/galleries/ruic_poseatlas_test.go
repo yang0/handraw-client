@@ -277,3 +277,69 @@ func TestRuiCPoseAtlas429CooldownAndMirrorFallback(t *testing.T) {
 		t.Fatalf("expected image host cooldown expired after 16s")
 	}
 }
+
+func TestRuiCConvertersPreserveSensitiveAndAttribution(t *testing.T) {
+	poseRaw := []byte(`{
+		"attribution": "RuiC-PoseAtlas test attribution",
+		"angles": [{"key":"front","names":{"zh":"正面"}},{"key":"side","names":{"zh":"侧面"}}],
+		"series": [{"key":"full_std","names":{"zh":"标准"},"short":{"zh":"标准"}}],
+		"poses": [
+			{
+				"id":"p-safe","series":"full_std","category":"站姿","no":"P1",
+				"names":{"zh":"混合姿态"},
+				"variants":[
+					{"angle":"front","thumb":"t/f_s.jpg","full":"i/f_s.png","sensitive":true},
+					{"angle":"side","thumb":"t/s_ok.jpg","full":"i/s_ok.png"}
+				]
+			},
+			{
+				"id":"p-sens","series":"full_std","category":"限定","no":"P2",
+				"names":{"zh":"敏感姿态"},
+				"sensitive":true,
+				"variants":[{"angle":"front","thumb":"t/p2.jpg","full":"i/p2.png"}]
+			}
+		]
+	}`)
+	poseReg, err := convertRuiCPoses(poseRaw, "https://example.com/", RuiCMirrorGitHub)
+	if err != nil {
+		t.Fatalf("convertRuiCPoses failed: %v", err)
+	}
+	if poseReg.Attribution != "RuiC-PoseAtlas test attribution" {
+		t.Fatalf("unexpected pose attribution: %q", poseReg.Attribution)
+	}
+	if poseReg.Items[0].RemoteThumb != "https://example.com/t/s_ok.jpg" || !poseReg.Items[0].Variants[0].Sensitive {
+		t.Fatalf("expected pose default thumb to prefer safe side variant while preserving variant sensitive flag: %+v", poseReg.Items[0])
+	}
+	if !poseReg.Items[1].Sensitive {
+		t.Fatalf("expected pose item sensitive flag preserved: %+v", poseReg.Items[1])
+	}
+
+	costumeRaw := []byte(`{
+		"attribution": "RuiC costumes attribution",
+		"costumes": [
+			{"id":"c-safe","cat":"daily","group":"coat","thumb":"c/1.webp","image":"c/1.webp"},
+			{"id":"c-sens","cat":"lingerie","group":"set","thumb":"c/2.webp","image":"c/2.webp","sensitive":true}
+		]
+	}`)
+	costumeReg, err := convertRuiCCostumes(costumeRaw, "https://example.com/", RuiCMirrorGitHub)
+	if err != nil {
+		t.Fatalf("convertRuiCCostumes failed: %v", err)
+	}
+	if costumeReg.Attribution != "RuiC costumes attribution" || costumeReg.Items[0].Sensitive || !costumeReg.Items[1].Sensitive {
+		t.Fatalf("unexpected costume conversion: %+v", costumeReg)
+	}
+
+	faceRaw := []byte(`{
+		"attribution": "RuiC faces attribution",
+		"images": [
+			{"id":"f-sens","sec":"face","hair":"short","thumb":"f/1.webp","full":"f/1.png","sensitive":true}
+		]
+	}`)
+	faceReg, err := convertRuiCFaces(faceRaw, "https://example.com/", RuiCMirrorGitHub)
+	if err != nil {
+		t.Fatalf("convertRuiCFaces failed: %v", err)
+	}
+	if faceReg.Attribution != "RuiC faces attribution" || !faceReg.Items[0].Sensitive {
+		t.Fatalf("unexpected face conversion: %+v", faceReg)
+	}
+}

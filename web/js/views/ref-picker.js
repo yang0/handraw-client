@@ -346,6 +346,7 @@ export function openReferencePickerModal({
   let inspFolders = []; // dynamically synced from /api/inspirations folderItems/folders
 
   const extItemsCache = new Map();
+  const extItemsMeta = new Map();
   const extLoadingSet = new Set();
   const extInstallingSet = new Set();
   const extKeyToPath = new Map();
@@ -672,24 +673,101 @@ export function openReferencePickerModal({
     }
   }
 
-  function ensureExtItemsLoaded(gal, force = false) {
+  function getExtMeta(gal) {
+    if (!gal) {
+      return {
+        hiddenSensitiveCount: 0,
+        hiddenSensitiveVariantCount: 0,
+        knownSensitiveCount: 0,
+        knownSensitiveVariantCount: 0,
+        attribution: "",
+        includeSensitive: false,
+      };
+    }
+    const stored = extItemsMeta.get(gal.id);
+    if (stored) return stored;
+    return {
+      hiddenSensitiveCount: Number(gal.hiddenSensitiveCount || 0),
+      hiddenSensitiveVariantCount: Number(gal.hiddenSensitiveVariantCount || 0),
+      knownSensitiveCount: Number(gal.hiddenSensitiveCount || 0),
+      knownSensitiveVariantCount: Number(gal.hiddenSensitiveVariantCount || 0),
+      attribution: String(gal.attribution || "").trim(),
+      includeSensitive: false,
+    };
+  }
+
+  function ensureExtItemsLoaded(gal, force = false, includeSensitive = null) {
     if (!gal || !gal.installed) return;
-    if (!force && (extItemsCache.has(gal.id) || extLoadingSet.has(gal.id))) return;
+    const prevMeta = getExtMeta(gal);
+    const wantSensitive = includeSensitive === null ? Boolean(prevMeta.includeSensitive) : Boolean(includeSensitive);
+    if (!force && includeSensitive === null && (extItemsCache.has(gal.id) || extLoadingSet.has(gal.id))) return;
+    if (extLoadingSet.has(gal.id)) return;
+    const prevGridScroll = grid.scrollTop;
+    const prevCenterScroll = centerPane.scrollTop;
     extLoadingSet.add(gal.id);
-    api("GET", `/api/galleries/${encodeURIComponent(gal.id)}/items`)
+    if (force && includeSensitive !== null && activeTab === "asset:extensions" && activeExtId === gal.id) {
+      renderToolbar();
+    }
+    const qs = wantSensitive ? "?includeSensitive=1" : "";
+    api("GET", `/api/galleries/${encodeURIComponent(gal.id)}/items${qs}`)
       .then((res) => {
         const list = Array.isArray(res?.items) ? res.items : [];
+        const hiddenItems = Number(res?.hiddenSensitiveCount || 0);
+        const hiddenVars = Number(res?.hiddenSensitiveVariantCount || 0);
+        const attribution = String(res?.attribution || prevMeta.attribution || gal.attribution || "").trim();
+        const knownItems = wantSensitive
+          ? (prevMeta.knownSensitiveCount || list.filter((it) => Boolean(it.sensitive)).length)
+          : hiddenItems;
+        const knownVars = wantSensitive ? prevMeta.knownSensitiveVariantCount : hiddenVars;
         extItemsCache.set(gal.id, list);
+        extItemsMeta.set(gal.id, {
+          hiddenSensitiveCount: hiddenItems,
+          hiddenSensitiveVariantCount: hiddenVars,
+          knownSensitiveCount: knownItems,
+          knownSensitiveVariantCount: knownVars,
+          attribution,
+          includeSensitive: wantSensitive,
+        });
+        if (inspected?.mode === "ext" && inspected.gal?.id === gal.id && inspected.item) {
+          const freshItem = list.find((it) => it.id === inspected.item.id);
+          if (!freshItem) {
+            inspected = gal.multiVariant && list.length
+              ? { mode: "ext", gal, item: list[0], angleKey: extAngle }
+              : null;
+          } else {
+            const freshVars = Array.isArray(freshItem.variants) ? freshItem.variants : [];
+            const nextAngle = freshVars.length
+              ? (freshVars.some((v) => v.key === inspected.angleKey) ? inspected.angleKey : freshVars[0].key)
+              : "";
+            inspected = { ...inspected, gal, item: freshItem, angleKey: nextAngle };
+          }
+        }
         if (activeTab === "asset:extensions" && activeExtId === gal.id && gal.multiVariant && list.length && (!inspected || inspected.gal?.id !== gal.id)) {
           inspected = { mode: "ext", gal, item: list[0], angleKey: extAngle };
         }
       })
-      .catch(() => {
-        extItemsCache.set(gal.id, []);
+      .catch((e) => {
+        if (!extItemsCache.has(gal.id)) {
+          extItemsCache.set(gal.id, []);
+        }
+        if (includeSensitive !== null) {
+          toast(e?.message || "切换敏感素材显示失败");
+        }
       })
       .finally(() => {
         extLoadingSet.delete(gal.id);
-        if (activeTab === "asset:extensions" && activeExtId === gal.id && dlg?.open) renderAll();
+        if (activeTab === "asset:extensions" && activeExtId === gal.id && dlg?.open) {
+          renderToolbar();
+          renderExtGrid();
+          renderInspector();
+          grid.scrollTop = prevGridScroll;
+          centerPane.scrollTop = prevCenterScroll;
+          requestAnimationFrame(() => {
+            if (!dlg?.open) return;
+            grid.scrollTop = prevGridScroll;
+            centerPane.scrollTop = prevCenterScroll;
+          });
+        }
       });
   }
 
@@ -1417,6 +1495,29 @@ export function openReferencePickerModal({
         );
         toolbarExtras.appendChild(cSel);
       }
+
+      const extMeta = getExtMeta(gal);
+      const hasSensitive = extMeta.hiddenSensitiveCount > 0 || extMeta.hiddenSensitiveVariantCount > 0 ||
+        extMeta.knownSensitiveCount > 0 || extMeta.knownSensitiveVariantCount > 0 || extMeta.includeSensitive;
+      if (hasSensitive) {
+        const isBusy = extLoadingSet.has(gal.id);
+        const hiddenItems = extMeta.includeSensitive ? extMeta.knownSensitiveCount : extMeta.hiddenSensitiveCount;
+        const hiddenVars = extMeta.includeSensitive ? extMeta.knownSensitiveVariantCount : extMeta.hiddenSensitiveVariantCount;
+        const label = isBusy
+          ? "切换中…"
+          : extMeta.includeSensitive
+            ? "隐藏敏感素材"
+            : (hiddenItems > 0
+                ? `已隐藏 ${hiddenItems} 张敏感素材 · 显示`
+                : `已隐藏 ${hiddenVars} 个敏感视角 · 显示`);
+        toolbarExtras.appendChild(el("button", {
+          type: "button",
+          class: "pill-btn gal-sensitive-toggle" + (extMeta.includeSensitive ? " pill-accent" : ""),
+          disabled: isBusy,
+          "aria-pressed": String(Boolean(extMeta.includeSensitive)),
+          onClick: () => ensureExtItemsLoaded(gal, true, !extMeta.includeSensitive),
+        }, label));
+      }
     }
 
     toolbarEl.append(searchInput, toolbarExtras);
@@ -1660,12 +1761,28 @@ export function openReferencePickerModal({
       return hay.includes(q);
     });
 
+    const extMeta = getExtMeta(gal);
+    statusStrip.title = extMeta.attribution ? `署名说明：${extMeta.attribution}` : "";
     statusStrip.textContent = gal.multiVariant
       ? `共 ${visible.length} 组姿态 · 点击卡片在右侧对比 5 视角，或直接点卡片右下「＋ 选视角」快速添加 · 🔒 仅本机`
       : `共 ${visible.length} 项 · 单击卡片直接选用/取消 · 🔒 仅本机参考，不同步至网站`;
 
     if (!visible.length) {
-      grid.appendChild(el("p", { class: "muted rp-grid-msg" }, "当前筛选条件下没有匹配条目"));
+      const canReveal = !extMeta.includeSensitive && (extMeta.hiddenSensitiveCount > 0 || extMeta.hiddenSensitiveVariantCount > 0);
+      if (canReveal) {
+        grid.appendChild(el("div", { class: "ref-picker-empty" },
+          el("p", { class: "muted" },
+            `当前筛选条件下没有可见条目，另有 ${extMeta.hiddenSensitiveCount > 0 ? `${extMeta.hiddenSensitiveCount} 张敏感素材` : `${extMeta.hiddenSensitiveVariantCount} 个敏感视角`}已默认隐藏。`
+          ),
+          el("button", {
+            type: "button",
+            class: "btn btn-sm",
+            onClick: () => ensureExtItemsLoaded(gal, true, true),
+          }, extMeta.hiddenSensitiveCount > 0 ? `显示已隐藏的 ${extMeta.hiddenSensitiveCount} 张敏感素材` : `显示已隐藏的 ${extMeta.hiddenSensitiveVariantCount} 个敏感视角`)
+        ));
+      } else {
+        grid.appendChild(el("p", { class: "muted rp-grid-msg" }, "当前筛选条件下没有匹配条目"));
+      }
       return;
     }
 
@@ -1770,7 +1887,10 @@ export function openReferencePickerModal({
           el("small", { class: "mono" }, vars.length > 1
             ? `${it.meta?.no || it.id} · ${it.categoryName || ""}`
             : `${it.id} · ${it.categoryName || ""}`),
-          el("strong", null, isBusy ? "正在缓存…" : (it.name || it.id))
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center", minWidth: 0 } },
+            el("strong", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, isBusy ? "正在缓存…" : (it.name || it.id)),
+            it.sensitive ? el("span", { class: "badge gal-sensitive-badge", style: { flexShrink: 0 } }, "敏感素材") : null
+          )
         )
       );
       grid.appendChild(card);
@@ -1913,7 +2033,9 @@ export function openReferencePickerModal({
           : (isCurSel ? "✓ 已选用（点击取消）" : "＋ 选用为参考图")
       );
 
-      inspectorHost.append(
+      const extMeta = getExtMeta(gal);
+      const attributionText = String(extMeta.attribution || gal.attribution || "").trim();
+      inspectorHost.append(...[
         el("div", { class: "rp-inspect-head" },
           el("div", { class: "col", style: { gap: "2px", minWidth: 0 } },
             el("strong", { class: "rp-inspect-title", title: item.name || item.id }, item.name || item.id),
@@ -1921,20 +2043,24 @@ export function openReferencePickerModal({
               `${item.meta?.no || item.id} · ${item.categoryName || gal.name}`
             )
           ),
-          !isPose
-            ? el("button", {
-                type: "button",
-                class: "icon-btn rp-inspect-close",
-                title: "收起预览",
-                "aria-label": "收起预览",
-                onClick: () => { inspected = null; renderInspector(); },
-              }, "✕")
-            : el("span", { class: "badge", style: { fontSize: "10.5px", flexShrink: 0 } }, "🔒 仅本机")
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center", flexShrink: 0 } },
+            item.sensitive ? el("span", { class: "badge gal-sensitive-badge", style: { fontSize: "10.5px" } }, "敏感素材") : null,
+            !isPose
+              ? el("button", {
+                  type: "button",
+                  class: "icon-btn rp-inspect-close",
+                  title: "收起预览",
+                  "aria-label": "收起预览",
+                  onClick: () => { inspected = null; renderInspector(); },
+                }, "✕")
+              : el("span", { class: "badge", style: { fontSize: "10.5px", flexShrink: 0 } }, "🔒 仅本机")
+          )
         ),
         stageBox,
         strip,
-        ctaBtn
-      );
+        ctaBtn,
+        attributionText ? el("p", { class: "muted rp-inspect-attrib", title: attributionText }, `署名说明：${attributionText}`) : null,
+      ].filter(Boolean));
       return;
     }
 

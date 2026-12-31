@@ -532,7 +532,8 @@ func fetchImageBytes(ctx context.Context, rawURL string) ([]byte, error) {
 
 func convertRuiCPoses(raw []byte, rawBase, mirror string) (Registration, error) {
 	var doc struct {
-		Angles []struct {
+		Attribution string `json:"attribution"`
+		Angles      []struct {
 			Key   string            `json:"key"`
 			Names map[string]string `json:"names"`
 		} `json:"angles"`
@@ -542,15 +543,17 @@ func convertRuiCPoses(raw []byte, rawBase, mirror string) (Registration, error) 
 			Short map[string]string `json:"short"`
 		} `json:"series"`
 		Poses []struct {
-			ID       string            `json:"id"`
-			Series   string            `json:"series"`
-			Category string            `json:"category"`
-			No       string            `json:"no"`
-			Names    map[string]string `json:"names"`
-			Variants []struct {
-				Angle string `json:"angle"`
-				Thumb string `json:"thumb"`
-				Full  string `json:"full"`
+			ID        string            `json:"id"`
+			Series    string            `json:"series"`
+			Category  string            `json:"category"`
+			No        string            `json:"no"`
+			Names     map[string]string `json:"names"`
+			Sensitive bool              `json:"sensitive"`
+			Variants  []struct {
+				Angle     string `json:"angle"`
+				Thumb     string `json:"thumb"`
+				Full      string `json:"full"`
+				Sensitive bool   `json:"sensitive"`
 			} `json:"variants"`
 		} `json:"poses"`
 	}
@@ -610,6 +613,7 @@ func convertRuiCPoses(raw []byte, rawBase, mirror string) (Registration, error) 
 				Image:       RuiCCacheSubdir + "/" + relFull,
 				RemoteThumb: rawBase + relThumb,
 				RemoteImage: rawBase + relFull,
+				Sensitive:   v.Sensitive,
 			})
 		}
 		// Sort variants into canonical [front, diagonal, side, high, low] order.
@@ -635,6 +639,13 @@ func convertRuiCPoses(raw []byte, rawBase, mirror string) (Registration, error) 
 		if p.No != "" {
 			tags = append(tags, p.No)
 		}
+		defaultVar := vars[0]
+		for _, v := range vars {
+			if !v.Sensitive {
+				defaultVar = v
+				break
+			}
+		}
 		items = append(items, Item{
 			ID:           p.ID,
 			Name:         nameZh,
@@ -645,13 +656,14 @@ func convertRuiCPoses(raw []byte, rawBase, mirror string) (Registration, error) 
 			Traits:       fmt.Sprintf("%s · %s · %d视角", sShort, cat, len(vars)),
 			PromptZh:     fmt.Sprintf("参考人物姿态：%s（%s，%s）", nameZh, sFull, cat),
 			PromptEn:     nameEn,
-			Thumb:        vars[0].Thumb,
-			Image:        vars[0].Image,
-			RemoteThumb:  vars[0].RemoteThumb,
-			RemoteImage:  vars[0].RemoteImage,
+			Thumb:        defaultVar.Thumb,
+			Image:        defaultVar.Image,
+			RemoteThumb:  defaultVar.RemoteThumb,
+			RemoteImage:  defaultVar.RemoteImage,
 			Variants:     vars,
 			Source:       "third-party",
 			Author:       "RuiC-PoseAtlas (MIT)",
+			Sensitive:    p.Sensitive,
 			Meta: map[string]any{
 				"series":      p.Series,
 				"seriesName":  sFull,
@@ -676,13 +688,15 @@ func convertRuiCPoses(raw []byte, rawBase, mirror string) (Registration, error) 
 		UpstreamURL:      RuiCRepoGitHubURL,
 		Mirror:           mirror,
 		License:          "MIT",
+		Attribution:      strings.TrimSpace(doc.Attribution),
 		Items:            items,
 	}, nil
 }
 
 func convertRuiCCostumes(raw []byte, rawBase, mirror string) (Registration, error) {
 	var doc struct {
-		Categories []struct {
+		Attribution string `json:"attribution"`
+		Categories  []struct {
 			Key   string            `json:"key"`
 			Names map[string]string `json:"names"`
 		} `json:"categories"`
@@ -691,14 +705,15 @@ func convertRuiCCostumes(raw []byte, rawBase, mirror string) (Registration, erro
 			Names map[string]string `json:"names"`
 		} `json:"groups"`
 		Costumes []struct {
-			ID    string   `json:"id"`
-			Cat   string   `json:"cat"`
-			Group string   `json:"group"`
-			Color string   `json:"color"`
-			Main  string   `json:"main"`
-			Tags  []string `json:"tags"`
-			Thumb string   `json:"thumb"`
-			Image string   `json:"image"`
+			ID        string   `json:"id"`
+			Cat       string   `json:"cat"`
+			Group     string   `json:"group"`
+			Color     string   `json:"color"`
+			Main      string   `json:"main"`
+			Tags      []string `json:"tags"`
+			Thumb     string   `json:"thumb"`
+			Image     string   `json:"image"`
+			Sensitive bool     `json:"sensitive"`
 		} `json:"costumes"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -760,6 +775,7 @@ func convertRuiCCostumes(raw []byte, rawBase, mirror string) (Registration, erro
 			RemoteImage:  rawBase + relImg,
 			Source:       "third-party",
 			Author:       "RuiC-PoseAtlas (MIT)",
+			Sensitive:    c.Sensitive,
 			Meta: map[string]any{
 				"group":     c.Group,
 				"groupName": gZh,
@@ -783,13 +799,15 @@ func convertRuiCCostumes(raw []byte, rawBase, mirror string) (Registration, erro
 		UpstreamURL:      RuiCRepoGitHubURL,
 		Mirror:           mirror,
 		License:          "MIT",
+		Attribution:      strings.TrimSpace(doc.Attribution),
 		Items:            items,
 	}, nil
 }
 
 func convertRuiCFaces(raw []byte, rawBase, mirror string) (Registration, error) {
 	var doc struct {
-		Sections []struct {
+		Attribution string `json:"attribution"`
+		Sections    []struct {
 			Key   string            `json:"key"`
 			Names map[string]string `json:"names"`
 		} `json:"sections"`
@@ -806,6 +824,7 @@ func convertRuiCFaces(raw []byte, rawBase, mirror string) (Registration, error) 
 			Full        string `json:"full"`
 			ThumbRemote string `json:"thumb_remote"`
 			FullRemote  string `json:"full_remote"`
+			Sensitive   bool   `json:"sensitive"`
 		} `json:"images"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -857,6 +876,7 @@ func convertRuiCFaces(raw []byte, rawBase, mirror string) (Registration, error) 
 			RemoteImage:  remoteFull,
 			Source:       "third-party",
 			Author:       "RuiC-PoseAtlas (MIT)",
+			Sensitive:    f.Sensitive,
 			Meta: map[string]any{
 				"section":   secKey,
 				"hair":      hairKey,
@@ -878,6 +898,7 @@ func convertRuiCFaces(raw []byte, rawBase, mirror string) (Registration, error) 
 		UpstreamURL:      RuiCRepoGitHubURL,
 		Mirror:           mirror,
 		License:          "MIT",
+		Attribution:      strings.TrimSpace(doc.Attribution),
 		Items:            items,
 	}, nil
 }

@@ -390,3 +390,190 @@ func TestWorkbenchPluginManualInstallWithEnable(t *testing.T) {
 		t.Fatalf("expected manual-demo installed and enabled, got %+v", out.Plugin)
 	}
 }
+
+func TestGallerySensitiveFilterAndAttributionHTTP(t *testing.T) {
+	galleries.ClearMarketCache()
+	t.Cleanup(galleries.ClearMarketCache)
+
+	srv, _ := setupTestServer(t, "")
+	h := srv.Handler()
+
+	var srvURL string
+	mockMarket := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"format": 1,
+				"title": {"zh": "敏感筛选测试市场"},
+				"galleries": [
+					{
+						"id": "sens-gallery",
+						"version": "1.0.0",
+						"name": "分级测试图库",
+						"author": "Tester",
+						"attribution": "Source credit: Tester (CC-BY-4.0)",
+						"license": "CC-BY-4.0",
+						"categories": ["pose"],
+						"source": {"type": "json", "url": "` + srvURL + `/sens.json"}
+					}
+				]
+			}`))
+		case "/sens.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"format": 1,
+				"id": "sens-gallery",
+				"name": "分级测试图库",
+				"items": [
+					{"id": "ok-1", "name": "日常站姿", "category": "daily", "remoteImage": "https://example.com/ok1.png"},
+					{"id": "ok-var", "name": "混合视角", "category": "daily", "remoteImage": "https://example.com/v1.png", "variants": [
+						{"key": "front", "label": "正面", "remoteImage": "https://example.com/v1.png", "sensitive": true},
+						{"key": "side", "label": "侧面", "remoteImage": "https://example.com/v2.png"}
+					]},
+					{"id": "sens-1", "name": "敏感姿态", "category": "restricted", "sensitive": true, "remoteImage": "https://example.com/s1.png"}
+				]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockMarket.Close()
+	srvURL = mockMarket.URL
+
+	// 1. Add market source and install pack; attribution from index flows into manifest.
+	if rr := doReq(t, h, srv.Token, "POST", "/api/galleries/market/sources", map[string]any{
+		"url": mockMarket.URL + "/index.json",
+	}); rr.Code != 200 {
+		t.Fatalf("add market source failed: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := doReq(t, h, srv.Token, "POST", "/api/galleries/market/install", map[string]any{
+		"id": "sens-gallery",
+	}); rr.Code != 200 {
+		t.Fatalf("install sens-gallery failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 2. Default GET /api/galleries hides sensitive item & category and surfaces attribution.
+	rrList := doReq(t, h, srv.Token, "GET", "/api/galleries", nil)
+	if rrList.Code != 200 {
+		t.Fatalf("GET /api/galleries failed: %d %s", rrList.Code, rrList.Body.String())
+	}
+	var listResp struct {
+		Galleries []galleries.Meta `json:"galleries"`
+	}
+	if err := json.Unmarshal(rrList.Body.Bytes(), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	var found *galleries.Meta
+	for i := range listResp.Galleries {
+		if listResp.Galleries[i].ID == "sens-gallery" {
+			found = &listResp.Galleries[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("sens-gallery missing in /api/galleries")
+	}
+	if found.Count != 2 || found.HiddenSensitiveCount != 1 || found.HiddenSensitiveVariantCount != 1 {
+		t.Fatalf("unexpected default gallery meta: %+v", *found)
+	}
+	if found.Attribution != "Source credit: Tester (CC-BY-4.0)" {
+		t.Fatalf("expected attribution propagated from market index, got %q", found.Attribution)
+	}
+	if len(found.Categories) != 1 || found.Categories[0].ID != "daily" {
+		t.Fatalf("expected restricted category excluded by default, got %+v", found.Categories)
+	}
+
+	// 3. Default GET /api/galleries/sens-gallery/items excludes sensitive items & variants.
+	rrSafe := doReq(t, h, srv.Token, "GET", "/api/galleries/sens-gallery/items", nil)
+	if rrSafe.Code != 200 {
+		t.Fatalf("GET items failed: %d %s", rrSafe.Code, rrSafe.Body.String())
+	}
+	var safeResp struct {
+		Items                       []galleries.Item `json:"items"`
+		Total                       int              `json:"total"`
+		HiddenSensitiveCount        int              `json:"hiddenSensitiveCount"`
+		HiddenSensitiveVariantCount int              `json:"hiddenSensitiveVariantCount"`
+		Attribution                 string           `json:"attribution"`
+	}
+	if err := json.Unmarshal(rrSafe.Body.Bytes(), &safeResp); err != nil {
+		t.Fatal(err)
+	}
+	if safeResp.Total != 2 || len(safeResp.Items) != 2 || safeResp.HiddenSensitiveCount != 1 || safeResp.HiddenSensitiveVariantCount != 1 {
+		t.Fatalf("unexpected safe items response: %+v", safeResp)
+	}
+	if safeResp.Attribution != "Source credit: Tester (CC-BY-4.0)" {
+		t.Fatalf("expected attribution on /items, got %q", safeResp.Attribution)
+	}
+	if len(safeResp.Items[1].Variants) != 1 || safeResp.Items[1].Variants[0].Key != "side" {
+		t.Fatalf("expected sensitive variant stripped, got %+v", safeResp.Items[1].Variants)
+	}
+
+	// 4. Opt-in via includeSensitive=true and include_sensitive=1 restores all items & variants.
+	for _, qs := range []string{"includeSensitive=true", "includeSensitive=1", "include_sensitive=1"} {
+		rrOpt := doReq(t, h, srv.Token, "GET", "/api/galleries/sens-gallery/items?"+qs, nil)
+		if rrOpt.Code != 200 {
+			t.Fatalf("GET items %s failed: %d %s", qs, rrOpt.Code, rrOpt.Body.String())
+		}
+		var optResp struct {
+			Items                []galleries.Item `json:"items"`
+			Total                int              `json:"total"`
+			HiddenSensitiveCount int              `json:"hiddenSensitiveCount"`
+		}
+		if err := json.Unmarshal(rrOpt.Body.Bytes(), &optResp); err != nil {
+			t.Fatal(err)
+		}
+		if optResp.Total != 3 || len(optResp.Items) != 3 || optResp.HiddenSensitiveCount != 0 {
+			t.Fatalf("%s: expected 3 items and hiddenSensitiveCount=0, got %+v", qs, optResp)
+		}
+		if len(optResp.Items[1].Variants) != 2 {
+			t.Fatalf("%s: expected 2 variants restored, got %+v", qs, optResp.Items[1].Variants)
+		}
+	}
+
+	// 5. GET /api/galleries?include_sensitive=1 restores full gallery count & categories.
+	rrListFull := doReq(t, h, srv.Token, "GET", "/api/galleries?include_sensitive=1", nil)
+	if rrListFull.Code != 200 {
+		t.Fatalf("GET /api/galleries?include_sensitive=1 failed: %d %s", rrListFull.Code, rrListFull.Body.String())
+	}
+	var listFullResp struct {
+		Galleries []galleries.Meta `json:"galleries"`
+	}
+	if err := json.Unmarshal(rrListFull.Body.Bytes(), &listFullResp); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range listFullResp.Galleries {
+		if m.ID == "sens-gallery" {
+			if m.Count != 3 || m.HiddenSensitiveCount != 0 || len(m.Categories) != 2 {
+				t.Fatalf("unexpected full gallery meta: %+v", m)
+			}
+		}
+	}
+
+	// 6. Single-item GET honors includeSensitive (404 sensitive, sanitize mixed, restore on opt-in).
+	if rrHide := doReq(t, h, srv.Token, "GET", "/api/galleries/sens-gallery/items/sens-1", nil); rrHide.Code != 404 {
+		t.Fatalf("expected 404 for sensitive item without includeSensitive, got %d %s", rrHide.Code, rrHide.Body.String())
+	}
+	if rrShow := doReq(t, h, srv.Token, "GET", "/api/galleries/sens-gallery/items/sens-1?includeSensitive=1", nil); rrShow.Code != 200 {
+		t.Fatalf("expected 200 for sensitive item with includeSensitive=1, got %d %s", rrShow.Code, rrShow.Body.String())
+	}
+	rrMixSafe := doReq(t, h, srv.Token, "GET", "/api/galleries/sens-gallery/items/ok-var", nil)
+	if rrMixSafe.Code != 200 {
+		t.Fatalf("expected 200 for mixed item, got %d %s", rrMixSafe.Code, rrMixSafe.Body.String())
+	}
+	var mixSafeResp struct {
+		Item galleries.Item `json:"item"`
+	}
+	if err := json.Unmarshal(rrMixSafe.Body.Bytes(), &mixSafeResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(mixSafeResp.Item.Variants) != 1 || mixSafeResp.Item.RemoteImage != "https://example.com/v2.png" {
+		t.Fatalf("expected mixed single-item GET sanitized to safe side variant, got %+v", mixSafeResp.Item)
+	}
+
+	// 7. Non-sensitive gallery explicitly returns hiddenSensitiveCount: 0.
+	rrAssets := doReq(t, h, srv.Token, "GET", "/api/galleries/assets/items", nil)
+	if rrAssets.Code != 200 || !strings.Contains(rrAssets.Body.String(), `"hiddenSensitiveCount":0`) {
+		t.Fatalf("expected non-sensitive gallery to return hiddenSensitiveCount:0, got %d %s", rrAssets.Code, rrAssets.Body.String())
+	}
+}

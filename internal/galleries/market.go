@@ -103,6 +103,7 @@ type MarketGallery struct {
 	Badge            string              `json:"badge,omitempty"`
 	Description      string              `json:"description,omitempty"`
 	Author           string              `json:"author,omitempty"`
+	Attribution      string              `json:"attribution,omitempty"`
 	License          string              `json:"license,omitempty"`
 	Homepage         string              `json:"homepage,omitempty"`
 	Categories       []string            `json:"categories,omitempty"`
@@ -140,6 +141,7 @@ type MarketPackStatus struct {
 	Description      string              `json:"description,omitempty"`
 	Badge            string              `json:"badge,omitempty"`
 	Author           string              `json:"author,omitempty"`
+	Attribution      string              `json:"attribution,omitempty"`
 	License          string              `json:"license,omitempty"`
 	Homepage         string              `json:"homepage,omitempty"`
 	Categories       []string            `json:"categories,omitempty"`
@@ -687,6 +689,7 @@ func ListMarketPacks(ctx context.Context, galleriesDir string, sources []MarketS
 			Description:      strings.TrimSpace(g.Description),
 			Badge:            strings.TrimSpace(g.Badge),
 			Author:           strings.TrimSpace(g.Author),
+			Attribution:      strings.TrimSpace(g.Attribution),
 			License:          strings.TrimSpace(g.License),
 			Homepage:         strings.TrimSpace(g.Homepage),
 			Categories:       g.Categories,
@@ -779,6 +782,7 @@ func ListMarketPacks(ctx context.Context, galleriesDir string, sources []MarketS
 					Description:      strings.TrimSpace(reg.Description),
 					Badge:            fmt.Sprintf("%d 条素材", len(reg.Items)),
 					License:          strings.TrimSpace(reg.License),
+					Attribution:      strings.TrimSpace(reg.Attribution),
 					Categories:       []string{"custom"},
 					MultiVariant:     reg.MultiVariant,
 					LocalOnly:        true,
@@ -791,6 +795,9 @@ func ListMarketPacks(ctx context.Context, galleriesDir string, sources []MarketS
 				}
 				byID[id] = st
 				order = append(order, id)
+			}
+			if st.Attribution == "" {
+				st.Attribution = strings.TrimSpace(reg.Attribution)
 			}
 			st.Installed = true
 			st.ItemCount = len(reg.Items)
@@ -1178,6 +1185,8 @@ func installLocalGalleryDir(galleriesDir, srcDir, explicitManifest, idHint, mirr
 		Name:             reg.Name,
 		NameEn:           reg.NameEn,
 		Description:      reg.Description,
+		Author:           strings.TrimSpace(reg.Author),
+		Attribution:      strings.TrimSpace(reg.Attribution),
 		License:          reg.License,
 		LocalOnly:        true,
 		UpstreamURL:      srcDir,
@@ -1361,6 +1370,7 @@ func installJSONBytes(galleriesDir string, data []byte, sourceURL string, pack M
 	reg.NameEn = firstNonEmpty(strings.TrimSpace(reg.NameEn), strings.TrimSpace(pack.NameEn))
 	reg.Description = firstNonEmpty(strings.TrimSpace(reg.Description), strings.TrimSpace(pack.Description))
 	reg.Author = firstNonEmpty(strings.TrimSpace(reg.Author), strings.TrimSpace(pack.Author))
+	reg.Attribution = firstNonEmpty(strings.TrimSpace(reg.Attribution), strings.TrimSpace(pack.Attribution))
 	reg.License = firstNonEmpty(strings.TrimSpace(reg.License), strings.TrimSpace(pack.License))
 	reg.PromptRole = firstNonEmpty(strings.TrimSpace(reg.PromptRole), strings.TrimSpace(pack.PromptRole))
 	reg.UpstreamURL = firstNonEmpty(strings.TrimSpace(reg.UpstreamURL), strings.TrimSpace(pack.UpstreamURL), sourceURL)
@@ -1425,6 +1435,8 @@ func installJSONBytes(galleriesDir string, data []byte, sourceURL string, pack M
 	out.Name = reg.Name
 	out.NameEn = reg.NameEn
 	out.Description = reg.Description
+	out.Author = reg.Author
+	out.Attribution = reg.Attribution
 	out.License = reg.License
 	out.Installed = true
 	out.InstalledVersion = ver
@@ -1533,6 +1545,8 @@ func installZipBytes(galleriesDir string, data []byte, sourceURL string, pack Ma
 	reg.Name = firstNonEmpty(strings.TrimSpace(reg.Name), strings.TrimSpace(pack.Name), id)
 	reg.NameEn = firstNonEmpty(strings.TrimSpace(reg.NameEn), strings.TrimSpace(pack.NameEn))
 	reg.Description = firstNonEmpty(strings.TrimSpace(reg.Description), strings.TrimSpace(pack.Description))
+	reg.Author = firstNonEmpty(strings.TrimSpace(reg.Author), strings.TrimSpace(pack.Author))
+	reg.Attribution = firstNonEmpty(strings.TrimSpace(reg.Attribution), strings.TrimSpace(pack.Attribution))
 	reg.License = firstNonEmpty(strings.TrimSpace(reg.License), strings.TrimSpace(pack.License))
 	reg.UpstreamURL = firstNonEmpty(strings.TrimSpace(reg.UpstreamURL), strings.TrimSpace(pack.UpstreamURL), sourceURL)
 	reg.LocalOnly = true
@@ -1573,6 +1587,8 @@ func installZipBytes(galleriesDir string, data []byte, sourceURL string, pack Ma
 	out.Name = reg.Name
 	out.NameEn = reg.NameEn
 	out.Description = reg.Description
+	out.Author = reg.Author
+	out.Attribution = reg.Attribution
 	out.License = reg.License
 	out.Installed = true
 	out.InstalledVersion = ver

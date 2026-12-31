@@ -3034,6 +3034,7 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
         );
       }
 
+      const attributionText = String(p.attribution || "").trim();
       const details = el("details", { class: "ak-pack-details" },
         el("summary", null, "图库详情"),
         el("div", null, [p.version && "v" + p.version, sourceTypeLabel(p.sourceType), p.multiVariant && "多视角", statsText].filter(Boolean).join(" · ")),
@@ -3044,6 +3045,9 @@ export async function renderGalleryMarket(container, onChanged, onOpenPack) {
           el("div", null, el("strong", null, p.name), el("small", null, p.badge || (p.itemCount ? `${p.itemCount} 条素材` : p.author || "扩展图库"))),
           p.installed ? el("span", { class: "badge badge-ok" }, "已安装") : null),
         p.description ? el("p", null, p.description) : null,
+        attributionText
+          ? el("p", { class: "muted gal-attribution is-clamped", title: attributionText }, `署名说明：${attributionText}`)
+          : null,
         el("footer", null, details, actions)
       ));
     });
@@ -3082,53 +3086,73 @@ function pickItemVariant(item, preferredKey) {
 }
 
 export async function drawExtensionGallery(stage, meta, ctx, search, signal) {
-  const res = await api("GET", `/api/galleries/${encodeURIComponent(meta.id)}/items`);
-  if (signal.aborted) return;
-  const allItems = res.items || [];
   if (state.groups[meta.id] === undefined) state.groups[meta.id] = "";
   const seriesStateKey = `${meta.id}__series`;
   const angleStateKey = `${meta.id}__angle`;
+  const sensitiveStateKey = `${meta.id}__sensitive`;
   if (state.groups[seriesStateKey] === undefined) state.groups[seriesStateKey] = "";
   if (state.groups[angleStateKey] === undefined) state.groups[angleStateKey] = "front";
+  let includeSensitive = Boolean(state.groups[sensitiveStateKey]);
 
-  const isMultiVariant = Boolean(meta.multiVariant || allItems.some((it) => Array.isArray(it.variants) && it.variants.length > 1));
+  const fetchItems = (wantSensitive) =>
+    api("GET", `/api/galleries/${encodeURIComponent(meta.id)}/items${wantSensitive ? "?includeSensitive=1" : ""}`);
 
-  // Collect series list (e.g. 性感全身 / 标准全身 / 上半身 / 双人 for RuiC Poses)
+  const initialRes = await fetchItems(includeSensitive);
+  if (signal.aborted) return;
+
+  let allItems = Array.isArray(initialRes?.items) ? initialRes.items : [];
+  let hiddenSensitiveCount = Number(initialRes?.hiddenSensitiveCount || 0);
+  let hiddenSensitiveVariantCount = Number(initialRes?.hiddenSensitiveVariantCount || 0);
+  let knownSensitiveCount = includeSensitive ? Number(meta.hiddenSensitiveCount || 0) : hiddenSensitiveCount;
+  let knownSensitiveVariantCount = includeSensitive ? Number(meta.hiddenSensitiveVariantCount || 0) : hiddenSensitiveVariantCount;
+  let attributionText = String(initialRes?.attribution || meta.attribution || "").trim();
+  let busySensitive = false;
+  let isMultiVariant = Boolean(meta.multiVariant || allItems.some((it) => Array.isArray(it.variants) && it.variants.length > 1));
+
   const seriesMap = new Map();
-  allItems.forEach((it) => {
-    const sk = it.meta?.series;
-    if (!sk) return;
-    if (!seriesMap.has(sk)) {
-      seriesMap.set(sk, { key: sk, label: it.meta?.seriesShort || it.meta?.seriesName || sk, count: 0 });
-    }
-    seriesMap.get(sk).count++;
-  });
-
-  // Collect canonical angle options for multi-variant galleries
   const angleOptions = [];
-  if (isMultiVariant) {
-    const seenAngle = new Set();
-    for (const it of allItems) {
-      for (const v of (it.variants || [])) {
-        if (!v?.key || seenAngle.has(v.key)) continue;
-        seenAngle.add(v.key);
-        angleOptions.push({ key: v.key, label: v.label || v.key });
-      }
-      if (angleOptions.length >= 5) break;
-    }
-    if (angleOptions.length && !angleOptions.some((a) => a.key === state.groups[angleStateKey])) {
-      state.groups[angleStateKey] = angleOptions[0].key;
-    }
-  }
-
-  // Categories sidebar
   const catMap = new Map();
-  allItems.forEach((it) => {
-    const ck = it.category || "other";
-    if (!catMap.has(ck)) catMap.set(ck, { key: ck, label: it.categoryName || it.category || "其他", count: 0 });
-    catMap.get(ck).count++;
-  });
-  if (state.groups[meta.id] && !catMap.has(state.groups[meta.id])) state.groups[meta.id] = "";
+
+  const recomputeFacets = () => {
+    isMultiVariant = Boolean(meta.multiVariant || allItems.some((it) => Array.isArray(it.variants) && it.variants.length > 1));
+    seriesMap.clear();
+    allItems.forEach((it) => {
+      const sk = it.meta?.series;
+      if (!sk) return;
+      if (!seriesMap.has(sk)) {
+        seriesMap.set(sk, { key: sk, label: it.meta?.seriesShort || it.meta?.seriesName || sk, count: 0 });
+      }
+      seriesMap.get(sk).count++;
+    });
+    if (state.groups[seriesStateKey] && !seriesMap.has(state.groups[seriesStateKey])) {
+      state.groups[seriesStateKey] = "";
+    }
+
+    angleOptions.length = 0;
+    if (isMultiVariant) {
+      const seenAngle = new Set();
+      for (const it of allItems) {
+        for (const v of (it.variants || [])) {
+          if (!v?.key || seenAngle.has(v.key)) continue;
+          seenAngle.add(v.key);
+          angleOptions.push({ key: v.key, label: v.label || v.key });
+        }
+        if (angleOptions.length >= 5) break;
+      }
+      if (angleOptions.length && !angleOptions.some((a) => a.key === state.groups[angleStateKey])) {
+        state.groups[angleStateKey] = angleOptions[0].key;
+      }
+    }
+
+    catMap.clear();
+    allItems.forEach((it) => {
+      const ck = it.category || "other";
+      if (!catMap.has(ck)) catMap.set(ck, { key: ck, label: it.categoryName || it.category || "其他", count: 0 });
+      catMap.get(ck).count++;
+    });
+    if (state.groups[meta.id] && !catMap.has(state.groups[meta.id])) state.groups[meta.id] = "";
+  };
+  recomputeFacets();
 
   const nav = el("div", { class: "atlas-groups", role: "group", "aria-label": `${meta.name || meta.id}分类` });
   const right = el("div");
@@ -3137,17 +3161,83 @@ export async function drawExtensionGallery(stage, meta, ctx, search, signal) {
   const sentinel = el("div", { style: { height: "24px" } });
   let io = null;
 
-  const headerNote = el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "8px" } },
-    el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
-      meta.description ? el("span", { class: "muted", style: { fontSize: "12.5px" } }, meta.description) : null,
-      gallerySourceBadge(meta.source, meta.localOnly)
-    ),
+  const attributionEl = el("p", { class: "muted gal-attribution hidden" });
+  const syncAttribution = () => {
+    attributionEl.textContent = attributionText ? `署名说明：${attributionText}` : "";
+    attributionEl.title = attributionText;
+    attributionEl.classList.toggle("hidden", !attributionText);
+  };
+  syncAttribution();
 
+  const headerNote = el("div", { class: "col", style: { gap: "4px", marginBottom: "8px" } },
+    el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+      el("div", { class: "row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } },
+        meta.description ? el("span", { class: "muted", style: { fontSize: "12.5px" } }, meta.description) : null,
+        gallerySourceBadge(meta.source, meta.localOnly)
+      )
+    ),
+    attributionEl
   );
 
+  const layoutWrap = el("div", { class: catMap.size > 1 ? "atlas-wrap" : "" });
+  const syncLayoutShell = () => {
+    const showNav = catMap.size > 1;
+    if (showNav) {
+      layoutWrap.classList.add("atlas-wrap");
+      if (nav.parentElement !== layoutWrap) layoutWrap.prepend(nav);
+    } else {
+      layoutWrap.classList.remove("atlas-wrap");
+      if (nav.parentElement === layoutWrap) nav.remove();
+    }
+    if (right.parentElement !== layoutWrap) layoutWrap.appendChild(right);
+  };
+
   right.append(headerNote, filterStrip, grid, sentinel);
-  if (catMap.size > 1) stage.appendChild(el("div", { class: "atlas-wrap" }, nav, right));
-  else stage.appendChild(right);
+  syncLayoutShell();
+  stage.appendChild(layoutWrap);
+
+  const getScrollHost = () =>
+    stage.closest(".ak-gallery-page") || document.getElementById("main") || document.scrollingElement || document.documentElement;
+
+  const toggleSensitive = async (nextVal) => {
+    if (busySensitive) return;
+    const scrollHost = getScrollHost();
+    const prevTop = scrollHost ? scrollHost.scrollTop : 0;
+    busySensitive = true;
+    rebuildFilters();
+    try {
+      const nextRes = await fetchItems(nextVal);
+      if (signal.aborted) return;
+      includeSensitive = nextVal;
+      state.groups[sensitiveStateKey] = nextVal;
+      allItems = Array.isArray(nextRes?.items) ? nextRes.items : [];
+      hiddenSensitiveCount = Number(nextRes?.hiddenSensitiveCount || 0);
+      hiddenSensitiveVariantCount = Number(nextRes?.hiddenSensitiveVariantCount || 0);
+      if (!nextVal) {
+        knownSensitiveCount = hiddenSensitiveCount;
+        knownSensitiveVariantCount = hiddenSensitiveVariantCount;
+      } else if (knownSensitiveCount === 0) {
+        knownSensitiveCount = allItems.filter((it) => Boolean(it.sensitive)).length;
+      }
+      if (nextRes?.attribution) attributionText = String(nextRes.attribution).trim();
+      syncAttribution();
+      recomputeFacets();
+      syncLayoutShell();
+    } catch (e) {
+      if (!signal.aborted) toast(e?.message || "切换敏感素材显示失败");
+    } finally {
+      busySensitive = false;
+      if (!signal.aborted) {
+        rebuildFilters();
+        rebuildNav();
+        paint();
+        if (scrollHost) {
+          scrollHost.scrollTop = prevTop;
+          requestAnimationFrame(() => { if (!signal.aborted) scrollHost.scrollTop = prevTop; });
+        }
+      }
+    }
+  };
 
   const rebuildNav = () => {
     clear(nav);
@@ -3211,6 +3301,29 @@ export async function drawExtensionGallery(stage, meta, ctx, search, signal) {
       );
       filterStrip.appendChild(aRow);
     }
+    const hasSensitive = hiddenSensitiveCount > 0 || hiddenSensitiveVariantCount > 0 ||
+      knownSensitiveCount > 0 || knownSensitiveVariantCount > 0 || includeSensitive;
+    if (hasSensitive) {
+      const hiddenItems = includeSensitive ? knownSensitiveCount : hiddenSensitiveCount;
+      const hiddenVars = includeSensitive ? knownSensitiveVariantCount : hiddenSensitiveVariantCount;
+      const label = busySensitive
+        ? "切换中…"
+        : includeSensitive
+          ? "隐藏敏感素材"
+          : (hiddenItems > 0
+              ? `已隐藏 ${hiddenItems} 张敏感素材 · 显示`
+              : `已隐藏 ${hiddenVars} 个敏感视角 · 显示`);
+      filterStrip.appendChild(el("div", { class: "row pose-angle-bar", role: "group", "aria-label": "敏感素材筛选" },
+        el("button", {
+          type: "button",
+          class: "pill-btn gal-sensitive-toggle" + (includeSensitive ? " pill-accent" : ""),
+          disabled: busySensitive,
+          "aria-pressed": String(includeSensitive),
+          title: includeSensitive ? "点击重新隐藏敏感素材" : "默认隐藏敏感素材，点击后显示",
+          onClick: () => { void toggleSensitive(!includeSensitive); },
+        }, label)
+      ));
+    }
   };
 
   const renderCard = (item) => {
@@ -3230,7 +3343,7 @@ export async function drawExtensionGallery(stage, meta, ctx, search, signal) {
       alt: displayName,
       loading: "lazy",
       decoding: "async",
-      onClick: () => openExtensionItemDetail(meta, item, ctx, activeVar?.key || ""),
+      onClick: () => openExtensionItemDetail(meta, item, ctx, activeVar?.key || "", attributionText),
     }));
     const angleBadgeEl = activeVar
       ? el("span", { class: "pose-card-angle-badge" }, `${variants.length}视角 · ${activeVar.label}`)
@@ -3282,17 +3395,20 @@ export async function drawExtensionGallery(stage, meta, ctx, search, signal) {
     return el("div", { class: "style-card" + (variants.length > 1 ? " is-pose-card" : ""), dataset: { extItemId: item.id } },
       thumbWrap,
       angleChipsBar,
-      el("div", { class: "style-body", onClick: () => openExtensionItemDetail(meta, item, ctx, activeVar?.key || "") },
-        el("div", { class: "row", style: { justifyContent: "space-between" } },
+      el("div", { class: "style-body", onClick: () => openExtensionItemDetail(meta, item, ctx, activeVar?.key || "", attributionText) },
+        el("div", { class: "row", style: { justifyContent: "space-between", gap: "4px", flexWrap: "wrap" } },
           el("span", { class: "style-code" }, item.meta?.no || item.id),
-          gallerySourceBadge(item.source || meta.source, meta.localOnly)
+          el("div", { class: "row", style: { gap: "4px", alignItems: "center" } },
+            item.sensitive ? el("span", { class: "badge gal-sensitive-badge" }, "敏感素材") : null,
+            gallerySourceBadge(item.source || meta.source, meta.localOnly)
+          )
         ),
         el("div", { class: "style-name" }, displayName),
         snippet ? el("div", { class: "style-traits" }, snippet) : null
       ),
       el("div", { class: "style-actions" },
         useBtn,
-        el("button", { type: "button", class: "btn btn-sm", onClick: () => openExtensionItemDetail(meta, item, ctx, activeVar?.key || "") }, variants.length > 1 ? "5视角对比" : "详情")
+        el("button", { type: "button", class: "btn btn-sm", onClick: () => openExtensionItemDetail(meta, item, ctx, activeVar?.key || "", attributionText) }, variants.length > 1 ? "5视角对比" : "详情")
       )
     );
   };
@@ -3314,7 +3430,22 @@ export async function drawExtensionGallery(stage, meta, ctx, search, signal) {
 
     if (!visible.length) {
       sentinel.classList.add("hidden");
-      grid.appendChild(el("div", { class: "card muted" }, query ? "没有找到匹配的图库条目" : `「${meta.name || meta.id}」当前分类暂时没有条目`));
+      const canReveal = !includeSensitive && (hiddenSensitiveCount > 0 || hiddenSensitiveVariantCount > 0);
+      grid.appendChild(el("div", { class: "card muted col", style: { gap: "8px", alignItems: "flex-start" } },
+        el("span", null,
+          canReveal
+            ? `当前筛选下没有可见条目；另有 ${hiddenSensitiveCount > 0 ? `${hiddenSensitiveCount} 张敏感素材` : `${hiddenSensitiveVariantCount} 个敏感视角`}已默认隐藏。`
+            : (query ? "没有找到匹配的图库条目" : `「${meta.name || meta.id}」当前分类暂时没有条目`)
+        ),
+        canReveal
+          ? el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              disabled: busySensitive,
+              onClick: () => { void toggleSensitive(true); },
+            }, hiddenSensitiveCount > 0 ? `显示已隐藏的 ${hiddenSensitiveCount} 张敏感素材` : `显示已隐藏的 ${hiddenSensitiveVariantCount} 个敏感视角`)
+          : null
+      ));
       return;
     }
 
@@ -3346,8 +3477,9 @@ export async function drawExtensionGallery(stage, meta, ctx, search, signal) {
   paint();
 }
 
-function openExtensionItemDetail(meta, item, ctx, initialVariantKey = "") {
+function openExtensionItemDetail(meta, item, ctx, initialVariantKey = "", attributionOverride = "") {
   const displayName = item.name || item.nameEn || item.id;
+  const attributionText = String(attributionOverride || meta.attribution || "").trim();
   const variants = Array.isArray(item.variants) ? item.variants : [];
   let activeVar = pickItemVariant(item, initialVariantKey);
   const pickedKeys = new Set(activeVar ? [activeVar.key] : []);
@@ -3463,12 +3595,14 @@ function openExtensionItemDetail(meta, item, ctx, initialVariantKey = "") {
       el("span", { class: "badge badge-accent" }, item.meta?.no || item.id),
       el("span", { class: "badge" }, meta.name || meta.id),
       item.categoryName || item.category ? el("span", { class: "badge" }, item.categoryName || item.category) : null,
+      item.sensitive ? el("span", { class: "badge gal-sensitive-badge" }, "敏感素材") : null,
       gallerySourceBadge(item.source || meta.source, meta.localOnly),
       ...(item.tags || []).slice(0, 6).map((t) => el("span", { class: "badge" }, t))
     ),
     item.traits ? el("p", { style: { margin: "2px 0" } }, item.traits) : null,
     item.promptZh && item.promptZh !== item.traits ? el("p", { style: { margin: "2px 0", fontSize: "13px" } }, item.promptZh) : null,
-    item.promptEn ? el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, item.promptEn) : null
+    item.promptEn ? el("p", { class: "muted", style: { margin: 0, fontSize: "12.5px" } }, item.promptEn) : null,
+    attributionText ? el("p", { class: "muted gal-attribution" }, `署名说明：${attributionText}`) : null
   );
 
   multiCtaBtn = variants.length > 1

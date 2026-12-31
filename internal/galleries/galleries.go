@@ -40,29 +40,33 @@ type Variant struct {
 	RemoteThumb string `json:"remoteThumb,omitempty"`
 	ImageURL    string `json:"imageUrl,omitempty"`
 	ThumbURL    string `json:"thumbUrl,omitempty"`
+	Sensitive   bool   `json:"sensitive,omitempty"`
 	ImagePath   string `json:"-"`
 	ThumbPath   string `json:"-"`
 }
 
 type Meta struct {
-	ID               string     `json:"id"`
-	Version          string     `json:"version,omitempty"`
-	Name             string     `json:"name"`
-	NameEn           string     `json:"nameEn,omitempty"`
-	Description      string     `json:"description,omitempty"`
-	Icon             string     `json:"icon,omitempty"`
-	Author           string     `json:"author,omitempty"`
-	Source           string     `json:"source"` // official | pack | personal | third-party | plugin:<id>
-	PromptRole       string     `json:"promptRole,omitempty"`
-	SupportsRefImage bool       `json:"supportsRefImage"`
-	Builtin          bool       `json:"builtin"`
-	LocalOnly        bool       `json:"localOnly,omitempty"`
-	MultiVariant     bool       `json:"multiVariant,omitempty"`
-	UpstreamURL      string     `json:"upstreamUrl,omitempty"`
-	Mirror           string     `json:"mirror,omitempty"`
-	License          string     `json:"license,omitempty"`
-	Count            int        `json:"count"`
-	Categories       []Category `json:"categories,omitempty"`
+	ID                          string     `json:"id"`
+	Version                     string     `json:"version,omitempty"`
+	Name                        string     `json:"name"`
+	NameEn                      string     `json:"nameEn,omitempty"`
+	Description                 string     `json:"description,omitempty"`
+	Icon                        string     `json:"icon,omitempty"`
+	Author                      string     `json:"author,omitempty"`
+	Attribution                 string     `json:"attribution,omitempty"`
+	Source                      string     `json:"source"` // official | pack | personal | third-party | plugin:<id>
+	PromptRole                  string     `json:"promptRole,omitempty"`
+	SupportsRefImage            bool       `json:"supportsRefImage"`
+	Builtin                     bool       `json:"builtin"`
+	LocalOnly                   bool       `json:"localOnly,omitempty"`
+	MultiVariant                bool       `json:"multiVariant,omitempty"`
+	UpstreamURL                 string     `json:"upstreamUrl,omitempty"`
+	Mirror                      string     `json:"mirror,omitempty"`
+	License                     string     `json:"license,omitempty"`
+	Count                       int        `json:"count"`
+	HiddenSensitiveCount        int        `json:"hiddenSensitiveCount,omitempty"`
+	HiddenSensitiveVariantCount int        `json:"hiddenSensitiveVariantCount,omitempty"`
+	Categories                  []Category `json:"categories,omitempty"`
 }
 
 type Item struct {
@@ -85,6 +89,7 @@ type Item struct {
 	Variants     []Variant      `json:"variants,omitempty"`
 	Source       string         `json:"source,omitempty"`
 	Author       string         `json:"author,omitempty"`
+	Sensitive    bool           `json:"sensitive,omitempty"`
 	Meta         map[string]any `json:"meta,omitempty"`
 	ImagePath    string         `json:"-"`
 	ThumbPath    string         `json:"-"`
@@ -92,12 +97,23 @@ type Item struct {
 }
 
 type Query struct {
-	Q        string
-	Category string
-	Source   string
-	Series   string
-	Limit    int
-	Offset   int
+	Q                string
+	Category         string
+	Source           string
+	Series           string
+	IncludeSensitive bool
+	Limit            int
+	Offset           int
+}
+
+// ItemsResult captures paginated gallery items together with sensitive filter
+// counts and gallery-level attribution metadata.
+type ItemsResult struct {
+	Items                       []Item `json:"items"`
+	Total                       int    `json:"total"`
+	HiddenSensitiveCount        int    `json:"hiddenSensitiveCount"`
+	HiddenSensitiveVariantCount int    `json:"hiddenSensitiveVariantCount,omitempty"`
+	Attribution                 string `json:"attribution,omitempty"`
 }
 
 // Registration describes a Standard Format 1 declarative or plugin-contributed gallery (#123).
@@ -110,6 +126,7 @@ type Registration struct {
 	Description      string            `json:"description,omitempty"`
 	Icon             string            `json:"icon,omitempty"`
 	Author           string            `json:"author,omitempty"`
+	Attribution      string            `json:"attribution,omitempty"`
 	Source           string            `json:"source,omitempty"`
 	Owner            string            `json:"-"` // plugin id when dynamically registered
 	PromptRole       string            `json:"promptRole,omitempty"`
@@ -127,6 +144,7 @@ type Registration struct {
 
 type galleryEntry struct {
 	meta         Meta
+	fullMeta     Meta
 	owner        string
 	imageMirrors map[string]string
 	items        []Item
@@ -264,24 +282,185 @@ func isCoreBuiltinKind(kind string) bool {
 
 // List returns metadata for every available gallery: built-in pack galleries,
 // declarative galleries discovered from JSON files, and runtime plugin galleries.
+// Sensitive items and categories containing only sensitive items are excluded from
+// default counts unless ListWithOptions is called with includeSensitive=true.
 func (r *Registry) List(pack *resources.Pack, extraDirs ...string) []Meta {
+	return r.ListWithOptions(pack, false, extraDirs...)
+}
+
+// ListWithOptions returns metadata for every available gallery, optionally
+// including sensitive items and variants in counts and categories.
+func (r *Registry) ListWithOptions(pack *resources.Pack, includeSensitive bool, extraDirs ...string) []Meta {
 	all := r.snapshot(pack, extraDirs...)
 	out := make([]Meta, 0, len(all))
 	for _, e := range all {
-		out = append(out, e.meta)
+		if includeSensitive {
+			out = append(out, entryFullMeta(e))
+		} else {
+			out = append(out, e.meta)
+		}
 	}
 	return out
 }
 
+// SanitizeItemForDefaultView returns a safe copy of an item for default
+// (non-sensitive) gallery responses, hiding the item entirely if it or all of
+// its variants are marked sensitive and stripping sensitive variants from mixed
+// items while rewriting any top-level media fields that pointed at a stripped variant.
+func SanitizeItemForDefaultView(it Item) (out Item, hideItem bool, hiddenVariants int) {
+	return sanitizeItemForDefaultView(it)
+}
+
+func sanitizeItemForDefaultView(it Item) (out Item, hideItem bool, hiddenVariants int) {
+	if it.Sensitive {
+		return Item{}, true, 0
+	}
+	if len(it.Variants) == 0 {
+		return it, false, 0
+	}
+	hasSensitiveVar := false
+	for _, v := range it.Variants {
+		if v.Sensitive {
+			hasSensitiveVar = true
+			break
+		}
+	}
+	if !hasSensitiveVar {
+		return it, false, 0
+	}
+	safeVars := make([]Variant, 0, len(it.Variants))
+	for _, v := range it.Variants {
+		if v.Sensitive {
+			hiddenVariants++
+			continue
+		}
+		safeVars = append(safeVars, v)
+	}
+	if len(safeVars) == 0 {
+		return Item{}, true, 0
+	}
+	out = it
+	out.Variants = safeVars
+	// Ensure no top-level media reference leaks a stripped sensitive variant.
+	firstSafe := safeVars[0]
+	if out.ImageURL == "" || variantMatchesURL(it.Variants, out.ImageURL, true) {
+		out.ImageURL = firstSafe.ImageURL
+	}
+	if out.ThumbURL == "" || variantMatchesURL(it.Variants, out.ThumbURL, true) {
+		out.ThumbURL = firstSafe.ThumbURL
+	}
+	if out.Image == "" || variantMatchesRawRef(it.Variants, out.Image, true) {
+		out.Image = firstSafe.Image
+	}
+	if out.Thumb == "" || variantMatchesRawRef(it.Variants, out.Thumb, true) {
+		out.Thumb = firstSafe.Thumb
+	}
+	if out.RemoteImage == "" || variantMatchesRawRef(it.Variants, out.RemoteImage, true) {
+		out.RemoteImage = firstSafe.RemoteImage
+	}
+	if out.RemoteThumb == "" || variantMatchesRawRef(it.Variants, out.RemoteThumb, true) {
+		out.RemoteThumb = firstSafe.RemoteThumb
+	}
+	if out.ImagePath == "" || variantMatchesPath(it.Variants, out.ImagePath, true) {
+		out.ImagePath = firstSafe.ImagePath
+	}
+	if out.ThumbPath == "" || variantMatchesPath(it.Variants, out.ThumbPath, true) {
+		out.ThumbPath = firstSafe.ThumbPath
+	}
+	return out, false, hiddenVariants
+}
+
+func variantMatchesRawRef(vars []Variant, target string, wantSensitive bool) bool {
+	if target == "" {
+		return false
+	}
+	for _, v := range vars {
+		if v.Sensitive == wantSensitive &&
+			(v.Image == target || v.Thumb == target || v.RemoteImage == target || v.RemoteThumb == target) {
+			return true
+		}
+	}
+	return false
+}
+
+func variantMatchesURL(vars []Variant, target string, wantSensitive bool) bool {
+	if target == "" {
+		return false
+	}
+	for _, v := range vars {
+		if v.Sensitive == wantSensitive && (v.ImageURL == target || v.ThumbURL == target) {
+			return true
+		}
+	}
+	return false
+}
+
+func variantMatchesPath(vars []Variant, target string, wantSensitive bool) bool {
+	if target == "" {
+		return false
+	}
+	for _, v := range vars {
+		if v.Sensitive == wantSensitive && (v.ImagePath == target || v.ThumbPath == target) {
+			return true
+		}
+	}
+	return false
+}
+
+func summarizeItems(items []Item) (safeItems []Item, hiddenItems int, hiddenVariants int) {
+	safeItems = make([]Item, 0, len(items))
+	for _, it := range items {
+		safeIt, hide, hv := sanitizeItemForDefaultView(it)
+		if hide {
+			hiddenItems++
+			continue
+		}
+		hiddenVariants += hv
+		safeItems = append(safeItems, safeIt)
+	}
+	return safeItems, hiddenItems, hiddenVariants
+}
+
+func entryFullMeta(e galleryEntry) Meta {
+	if e.fullMeta.ID != "" {
+		return e.fullMeta
+	}
+	m := e.meta
+	m.Count = len(e.items)
+	m.HiddenSensitiveCount = 0
+	m.HiddenSensitiveVariantCount = 0
+	m.Categories = computeCategories(e.items)
+	return m
+}
+
 // FilterItems filters and paginates a slice of gallery items using Query.
+// Sensitive items (and sensitive variants) are excluded unless q.IncludeSensitive is true.
 func FilterItems(items []Item, q Query) ([]Item, int) {
+	matched, total, _, _ := FilterItemsDetailed(items, q)
+	return matched, total
+}
+
+// FilterItemsDetailed filters and paginates gallery items, returning hidden
+// sensitive item and variant counts alongside the paginated slice.
+func FilterItemsDetailed(items []Item, q Query) ([]Item, int, int, int) {
 	qStr := strings.ToLower(strings.TrimSpace(q.Q))
 	cat := strings.TrimSpace(q.Category)
 	src := strings.TrimSpace(q.Source)
 	series := strings.TrimSpace(q.Series)
 
 	matched := make([]Item, 0, len(items))
+	hiddenItems := 0
+	hiddenVariants := 0
 	for _, it := range items {
+		if !q.IncludeSensitive {
+			safeIt, hide, hv := sanitizeItemForDefaultView(it)
+			if hide {
+				hiddenItems++
+				continue
+			}
+			hiddenVariants += hv
+			it = safeIt
+		}
 		if cat != "" && !strings.EqualFold(it.Category, cat) {
 			continue
 		}
@@ -305,24 +484,41 @@ func FilterItems(items []Item, q Query) ([]Item, int) {
 		offset = 0
 	}
 	if offset >= total {
-		return []Item{}, total
+		return []Item{}, total, hiddenItems, hiddenVariants
 	}
 	end := total
 	if q.Limit > 0 && offset+q.Limit < end {
 		end = offset + q.Limit
 	}
-	return matched[offset:end], total
+	return matched[offset:end], total, hiddenItems, hiddenVariants
 }
 
 // Items queries items from a gallery kind with optional text search, category,
-// source filter, and pagination.
+// source filter, and pagination. Sensitive items are excluded by default unless
+// q.IncludeSensitive is true.
 func (r *Registry) Items(pack *resources.Pack, kind string, q Query, extraDirs ...string) ([]Item, int, bool) {
-	entry, ok := r.findEntry(pack, kind, extraDirs...)
+	res, ok := r.QueryItems(pack, kind, q, extraDirs...)
 	if !ok {
 		return nil, 0, false
 	}
-	items, total := FilterItems(entry.items, q)
-	return items, total, true
+	return res.Items, res.Total, true
+}
+
+// QueryItems queries items from a gallery kind and returns the full ItemsResult
+// including hidden sensitive counts and gallery attribution metadata.
+func (r *Registry) QueryItems(pack *resources.Pack, kind string, q Query, extraDirs ...string) (ItemsResult, bool) {
+	entry, ok := r.findEntry(pack, kind, extraDirs...)
+	if !ok {
+		return ItemsResult{}, false
+	}
+	items, total, hiddenItems, hiddenVariants := FilterItemsDetailed(entry.items, q)
+	return ItemsResult{
+		Items:                       items,
+		Total:                       total,
+		HiddenSensitiveCount:        hiddenItems,
+		HiddenSensitiveVariantCount: hiddenVariants,
+		Attribution:                 entry.meta.Attribution,
+	}, true
 }
 
 // Item looks up a single item by gallery kind and ID.
@@ -409,7 +605,15 @@ func (r *Registry) ResolveImageTarget(pack *resources.Pack, kind, id, variantKey
 			}
 		}
 		if chosen == nil {
-			chosen = &it.Variants[0]
+			for i := range it.Variants {
+				if !it.Variants[i].Sensitive {
+					chosen = &it.Variants[i]
+					break
+				}
+			}
+			if chosen == nil {
+				chosen = &it.Variants[0]
+			}
 		}
 		if wantThumb {
 			relLocal = firstNonEmpty(chosen.Thumb, chosen.Image, relLocal)
@@ -535,8 +739,21 @@ func mergeEntries(base, extra galleryEntry) galleryEntry {
 		}
 	}
 	base.items = items
-	base.meta.Count = len(items)
-	base.meta.Categories = computeCategories(items)
+	attrib := firstNonEmpty(base.meta.Attribution, extra.meta.Attribution)
+	safeItems, hiddenItems, hiddenVariants := summarizeItems(items)
+	fullMeta := entryFullMeta(base)
+	fullMeta.Attribution = attrib
+	fullMeta.Count = len(items)
+	fullMeta.HiddenSensitiveCount = 0
+	fullMeta.HiddenSensitiveVariantCount = 0
+	fullMeta.Categories = computeCategories(items)
+	base.fullMeta = fullMeta
+
+	base.meta = fullMeta
+	base.meta.Count = len(safeItems)
+	base.meta.HiddenSensitiveCount = hiddenItems
+	base.meta.HiddenSensitiveVariantCount = hiddenVariants
+	base.meta.Categories = computeCategories(safeItems)
 	return base
 }
 
@@ -854,14 +1071,24 @@ func buildEntry(kind string, reg Registration, builtin bool) galleryEntry {
 			}
 			it.Variants = vars
 			if len(vars) > 0 {
+				defaultVar := vars[0]
+				for _, v := range vars {
+					if !v.Sensitive {
+						defaultVar = v
+						break
+					}
+				}
 				if it.ImageURL == "" {
-					it.ImageURL = vars[0].ImageURL
+					it.ImageURL = defaultVar.ImageURL
 				}
 				if it.ThumbURL == "" {
-					it.ThumbURL = vars[0].ThumbURL
+					it.ThumbURL = defaultVar.ThumbURL
 				}
 				if it.ImagePath == "" {
-					it.ImagePath = vars[0].ImagePath
+					it.ImagePath = defaultVar.ImagePath
+				}
+				if it.ThumbPath == "" {
+					it.ThumbPath = defaultVar.ThumbPath
 				}
 			}
 		} else {
@@ -885,30 +1112,39 @@ func buildEntry(kind string, reg Registration, builtin bool) galleryEntry {
 			}
 		}
 	}
+	safeItems, hiddenItems, hiddenVariants := summarizeItems(items)
+	fullMeta := Meta{
+		ID:               kind,
+		Version:          strings.TrimSpace(reg.Version),
+		Name:             firstNonEmpty(reg.Name, kind),
+		NameEn:           reg.NameEn,
+		Description:      reg.Description,
+		Icon:             reg.Icon,
+		Author:           strings.TrimSpace(reg.Author),
+		Attribution:      strings.TrimSpace(reg.Attribution),
+		Source:           src,
+		PromptRole:       firstNonEmpty(reg.PromptRole, "custom"),
+		SupportsRefImage: supportsRef,
+		Builtin:          builtin,
+		LocalOnly:        reg.LocalOnly,
+		MultiVariant:     hasAnyVariants,
+		UpstreamURL:      reg.UpstreamURL,
+		Mirror:           reg.Mirror,
+		License:          reg.License,
+		Count:            len(items),
+		Categories:       computeCategories(items),
+	}
+	safeMeta := fullMeta
+	safeMeta.Count = len(safeItems)
+	safeMeta.HiddenSensitiveCount = hiddenItems
+	safeMeta.HiddenSensitiveVariantCount = hiddenVariants
+	safeMeta.Categories = computeCategories(safeItems)
 	return galleryEntry{
 		owner:        reg.Owner,
 		imageMirrors: imgMirrors,
-		meta: Meta{
-			ID:               kind,
-			Version:          strings.TrimSpace(reg.Version),
-			Name:             firstNonEmpty(reg.Name, kind),
-			NameEn:           reg.NameEn,
-			Description:      reg.Description,
-			Icon:             reg.Icon,
-			Author:           strings.TrimSpace(reg.Author),
-			Source:           src,
-			PromptRole:       firstNonEmpty(reg.PromptRole, "custom"),
-			SupportsRefImage: supportsRef,
-			Builtin:          builtin,
-			LocalOnly:        reg.LocalOnly,
-			MultiVariant:     hasAnyVariants,
-			UpstreamURL:      reg.UpstreamURL,
-			Mirror:           reg.Mirror,
-			License:          reg.License,
-			Count:            len(items),
-			Categories:       computeCategories(items),
-		},
-		items: items,
+		meta:         safeMeta,
+		fullMeta:     fullMeta,
+		items:        items,
 	}
 }
 

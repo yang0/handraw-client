@@ -137,7 +137,11 @@ func (s *Server) personalAssetsGallery() (galleries.Meta, []galleries.Item) {
 }
 
 func (s *Server) allGalleriesList() []galleries.Meta {
-	list := s.Galleries.List(s.Pack(), s.galleryExtraDirs()...)
+	return s.allGalleriesListWithOptions(false)
+}
+
+func (s *Server) allGalleriesListWithOptions(includeSensitive bool) []galleries.Meta {
+	list := s.Galleries.ListWithOptions(s.Pack(), includeSensitive, s.galleryExtraDirs()...)
 	if list == nil {
 		list = []galleries.Meta{}
 	}
@@ -158,12 +162,25 @@ func (s *Server) allGalleriesList() []galleries.Meta {
 }
 
 func (s *Server) queryGalleryItems(kind string, q galleries.Query) ([]galleries.Item, int, bool) {
+	res, ok := s.queryGalleryItemsDetailed(kind, q)
+	if !ok {
+		return nil, 0, false
+	}
+	return res.Items, res.Total, true
+}
+
+func (s *Server) queryGalleryItemsDetailed(kind string, q galleries.Query) (galleries.ItemsResult, bool) {
 	if isPersonalAssetsKind(kind) {
 		_, all := s.personalAssetsGallery()
-		items, total := galleries.FilterItems(all, q)
-		return items, total, true
+		items, total, hiddenItems, hiddenVariants := galleries.FilterItemsDetailed(all, q)
+		return galleries.ItemsResult{
+			Items:                       items,
+			Total:                       total,
+			HiddenSensitiveCount:        hiddenItems,
+			HiddenSensitiveVariantCount: hiddenVariants,
+		}, true
 	}
-	return s.Galleries.Items(s.Pack(), kind, q, s.galleryExtraDirs()...)
+	return s.Galleries.QueryItems(s.Pack(), kind, q, s.galleryExtraDirs()...)
 }
 
 func (s *Server) lookupGalleryItem(kind, id string) (galleries.Item, bool) {
@@ -309,17 +326,24 @@ func (s *Server) materializeGalleryItem(ctx context.Context, kind, id, variant s
 	}, nil
 }
 
+func parseGalleryIncludeSensitive(r *http.Request) bool {
+	qs := r.URL.Query()
+	return parseBoolQueryParam(qs.Get("includeSensitive")) || parseBoolQueryParam(qs.Get("include_sensitive"))
+}
+
 func (s *Server) galleryList(w http.ResponseWriter, r *http.Request) (any, error) {
-	return map[string]any{"galleries": s.allGalleriesList()}, nil
+	includeSensitive := parseGalleryIncludeSensitive(r)
+	return map[string]any{"galleries": s.allGalleriesListWithOptions(includeSensitive)}, nil
 }
 
 func (s *Server) galleryItems(w http.ResponseWriter, r *http.Request) (any, error) {
 	kind := strings.TrimSpace(r.PathValue("kind"))
 	q := galleries.Query{
-		Q:        r.URL.Query().Get("q"),
-		Category: r.URL.Query().Get("category"),
-		Source:   r.URL.Query().Get("source"),
-		Series:   r.URL.Query().Get("series"),
+		Q:                r.URL.Query().Get("q"),
+		Category:         r.URL.Query().Get("category"),
+		Source:           r.URL.Query().Get("source"),
+		Series:           r.URL.Query().Get("series"),
+		IncludeSensitive: parseGalleryIncludeSensitive(r),
 	}
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
 		q.Limit = v
@@ -327,11 +351,23 @@ func (s *Server) galleryItems(w http.ResponseWriter, r *http.Request) (any, erro
 	if v, err := strconv.Atoi(r.URL.Query().Get("offset")); err == nil && v > 0 {
 		q.Offset = v
 	}
-	items, total, ok := s.queryGalleryItems(kind, q)
+	res, ok := s.queryGalleryItemsDetailed(kind, q)
 	if !ok {
 		return nil, notFound("找不到画廊 " + kind)
 	}
-	return map[string]any{"kind": kind, "items": items, "total": total}, nil
+	out := map[string]any{
+		"kind":                 kind,
+		"items":                res.Items,
+		"total":                res.Total,
+		"hiddenSensitiveCount": res.HiddenSensitiveCount,
+	}
+	if res.HiddenSensitiveVariantCount > 0 {
+		out["hiddenSensitiveVariantCount"] = res.HiddenSensitiveVariantCount
+	}
+	if res.Attribution != "" {
+		out["attribution"] = res.Attribution
+	}
+	return out, nil
 }
 
 func (s *Server) galleryItem(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -340,6 +376,13 @@ func (s *Server) galleryItem(w http.ResponseWriter, r *http.Request) (any, error
 	it, ok := s.lookupGalleryItem(kind, id)
 	if !ok {
 		return nil, notFound(fmt.Sprintf("找不到画廊资源 %s/%s", kind, id))
+	}
+	if !parseGalleryIncludeSensitive(r) {
+		safeIt, hide, _ := galleries.SanitizeItemForDefaultView(it)
+		if hide {
+			return nil, notFound(fmt.Sprintf("找不到画廊资源 %s/%s", kind, id))
+		}
+		it = safeIt
 	}
 	return map[string]any{"item": it}, nil
 }

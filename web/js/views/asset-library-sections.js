@@ -283,6 +283,7 @@ export function mergeExtensionGalleries(galList, packList) {
     if (existing) {
       existing.badge = p.badge || existing.badge;
       existing.description = p.description || existing.description;
+      existing.attribution = existing.attribution || String(p.attribution || "").trim();
       existing.multiVariant = Boolean(existing.multiVariant || p.multiVariant);
       existing.localOnly = true;
     } else {
@@ -291,6 +292,7 @@ export function mergeExtensionGalleries(galList, packList) {
         name: p.name || p.id,
         nameEn: p.nameEn || "",
         description: p.description || "",
+        attribution: String(p.attribution || "").trim(),
         badge: p.badge || "",
         multiVariant: Boolean(p.multiVariant),
         localOnly: true,

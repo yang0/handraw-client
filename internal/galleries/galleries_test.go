@@ -125,3 +125,138 @@ func TestRegistryBuiltinDeclarativeAndPluginGalleries(t *testing.T) {
 		t.Fatal("poses gallery should be gone after UnregisterByOwner")
 	}
 }
+
+func TestGallerySensitiveFilteringAndAttribution(t *testing.T) {
+	tmp := t.TempDir()
+	galDir := filepath.Join(tmp, "user-galleries")
+	if err := os.MkdirAll(galDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	galJSON := `{
+		"format": 1,
+		"id": "demo-safety",
+		"name": "安全分级示例图库",
+		"attribution": "Credit to Example Author (CC-BY-4.0)",
+		"items": [
+			{
+				"id": "SAFE-1",
+				"name": "日常站姿",
+				"category": "daily",
+				"categoryName": "日常",
+				"remoteImage": "https://example.com/safe1.png"
+			},
+			{
+				"id": "MIXED-1",
+				"name": "多视角示例",
+				"category": "multi",
+				"categoryName": "多视角",
+				"image": "img/v_front_s.png",
+				"thumb": "thumb/v_front_s.png",
+				"remoteImage": "https://example.com/v_front_s.png",
+				"remoteThumb": "https://example.com/t_front_s.png",
+				"variants": [
+					{"key": "front", "label": "正面", "image": "img/v_front_s.png", "thumb": "thumb/v_front_s.png", "remoteImage": "https://example.com/v_front_s.png", "remoteThumb": "https://example.com/t_front_s.png", "sensitive": true},
+					{"key": "side", "label": "侧面", "image": "img/v_side_ok.png", "thumb": "thumb/v_side_ok.png", "remoteImage": "https://example.com/v_side_ok.png", "remoteThumb": "https://example.com/t_side_ok.png"}
+				]
+			},
+			{
+				"id": "ALLVAR-S",
+				"name": "全敏感视角",
+				"category": "restricted",
+				"categoryName": "限定",
+				"variants": [
+					{"key": "front", "label": "正面", "remoteImage": "https://example.com/all_s.png", "sensitive": true}
+				]
+			},
+			{
+				"id": "SENS-1",
+				"name": "敏感条目",
+				"category": "restricted",
+				"categoryName": "限定",
+				"sensitive": true,
+				"remoteImage": "https://example.com/sens1.png"
+			}
+		]
+	}`
+	if err := os.WriteFile(filepath.Join(galDir, "demo-safety.json"), []byte(galJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := New()
+
+	// Default List hides SENS-1 and ALLVAR-S (and the "restricted" category), keeps attribution.
+	metas := reg.List(nil, galDir)
+	if len(metas) != 1 {
+		t.Fatalf("expected 1 gallery, got %d", len(metas))
+	}
+	m := metas[0]
+	if m.Attribution != "Credit to Example Author (CC-BY-4.0)" {
+		t.Fatalf("unexpected attribution: %q", m.Attribution)
+	}
+	if m.Count != 2 || m.HiddenSensitiveCount != 2 || m.HiddenSensitiveVariantCount != 1 {
+		t.Fatalf("unexpected default meta counts: %+v", m)
+	}
+	if len(m.Categories) != 2 {
+		t.Fatalf("expected restricted category hidden in default meta, got %+v", m.Categories)
+	}
+
+	// ListWithOptions(includeSensitive=true) restores full counts and categories.
+	fullMetas := reg.ListWithOptions(nil, true, galDir)
+	if len(fullMetas) != 1 || fullMetas[0].Count != 4 || fullMetas[0].HiddenSensitiveCount != 0 || len(fullMetas[0].Categories) != 3 {
+		t.Fatalf("unexpected full meta: %+v", fullMetas)
+	}
+
+	// Default QueryItems excludes sensitive items & strips sensitive variants.
+	res, ok := reg.QueryItems(nil, "demo-safety", Query{}, galDir)
+	if !ok {
+		t.Fatal("expected demo-safety gallery")
+	}
+	if res.Total != 2 || len(res.Items) != 2 || res.HiddenSensitiveCount != 2 || res.HiddenSensitiveVariantCount != 1 {
+		t.Fatalf("unexpected default QueryItems: %+v", res)
+	}
+	if res.Attribution != "Credit to Example Author (CC-BY-4.0)" {
+		t.Fatalf("expected attribution in QueryItems, got %q", res.Attribution)
+	}
+	if len(res.Items[1].Variants) != 1 || res.Items[1].Variants[0].Key != "side" {
+		t.Fatalf("expected sensitive variant stripped on MIXED-1, got %+v", res.Items[1].Variants)
+	}
+	if res.Items[1].ImageURL != "/api/galleries/demo-safety/items/MIXED-1/image?variant=side" {
+		t.Fatalf("expected MIXED-1 default ImageURL to prefer safe variant, got %q", res.Items[1].ImageURL)
+	}
+	mixed := res.Items[1]
+	if mixed.Image != "img/v_side_ok.png" || mixed.Thumb != "thumb/v_side_ok.png" ||
+		mixed.RemoteImage != "https://example.com/v_side_ok.png" || mixed.RemoteThumb != "https://example.com/t_side_ok.png" {
+		t.Fatalf("expected top-level media fields rewritten to safe variant, got %+v", mixed)
+	}
+
+	// ResolveImageTarget with empty variant prefers the safe variant.
+	target, ok := reg.ResolveImageTarget(nil, "demo-safety", "MIXED-1", "", false, galDir)
+	if !ok || len(target.RemoteURLs) == 0 || target.RemoteURLs[0] != "https://example.com/v_side_ok.png" {
+		t.Fatalf("expected default ResolveImageTarget to pick safe side variant, got %+v ok=%v", target, ok)
+	}
+
+	// Opt-in QueryItems with IncludeSensitive=true restores all 4 items and both variants of MIXED-1.
+	fullRes, ok := reg.QueryItems(nil, "demo-safety", Query{IncludeSensitive: true}, galDir)
+	if !ok || fullRes.Total != 4 || len(fullRes.Items) != 4 || fullRes.HiddenSensitiveCount != 0 || fullRes.HiddenSensitiveVariantCount != 0 {
+		t.Fatalf("unexpected full QueryItems: %+v ok=%v", fullRes, ok)
+	}
+	if len(fullRes.Items[1].Variants) != 2 || !fullRes.Items[1].Variants[0].Sensitive {
+		t.Fatalf("expected MIXED-1 sensitive variant preserved when opted in, got %+v", fullRes.Items[1].Variants)
+	}
+
+	// Dynamic merge preserves attribution and recomputes safe/full counts.
+	if err := reg.Register(Registration{
+		ID:          "demo-safety",
+		Name:        "安全分级示例图库",
+		Attribution: "Fallback Attribution",
+		Items: []Item{
+			{ID: "EXTRA-S", Name: "额外敏感项", Category: "restricted", Sensitive: true},
+		},
+	}); err != nil {
+		t.Fatalf("Register merge failed: %v", err)
+	}
+	mergedMetas := reg.List(nil, galDir)
+	if mergedMetas[0].Attribution != "Credit to Example Author (CC-BY-4.0)" || mergedMetas[0].Count != 2 || mergedMetas[0].HiddenSensitiveCount != 3 {
+		t.Fatalf("unexpected merged default meta: %+v", mergedMetas[0])
+	}
+}

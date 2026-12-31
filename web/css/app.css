@@ -6964,6 +6964,30 @@ dialog.modal-asset-detail {
   flex-wrap: wrap;
   align-items: center;
 }
+.gal-attribution {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.gal-attribution.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.gal-sensitive-toggle {
+  white-space: nowrap;
+}
+.gal-sensitive-badge {
+  font-size: 10.5px;
+}
+.rp-inspect-attrib {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 .pose-card-thumb-wrap {
   position: relative;
   width: 100%;
