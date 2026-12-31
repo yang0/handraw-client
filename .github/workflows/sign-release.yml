@@ -1,0 +1,71 @@
+name: Sign Binary Release
+
+# Signs SHA256SUMS for a pre-uploaded draft release using the repository's
+# existing HANDRAW_RELEASE_SIGNING_KEY secret so existing clients can upgrade
+# seamlessly without exposing private signing material or closed-source code.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Draft release tag to sign and publish (e.g. v0.8.0)"
+        required: true
+        type: string
+      publish:
+        description: "Publish draft release after uploading verified SHA256SUMS.sig"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      PUBLISH: ${{ inputs.publish }}
+      GH_TOKEN: ${{ github.token }}
+      HANDRAW_RELEASE_SIGNING_KEY: ${{ secrets.HANDRAW_RELEASE_SIGNING_KEY }}
+      PUB: ${{ vars.HANDRAW_RELEASE_PUBKEY }}
+    steps:
+      - name: Validate inputs and secrets
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::invalid tag format: $TAG"; exit 1; }
+          [ -n "$PUB" ] || { echo "::error::variable HANDRAW_RELEASE_PUBKEY is missing"; exit 1; }
+          [ -n "$HANDRAW_RELEASE_SIGNING_KEY" ] || { echo "::error::secret HANDRAW_RELEASE_SIGNING_KEY is missing"; exit 1; }
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Download SHA256SUMS, verify assets, sign, upload
+        run: |
+          set -euo pipefail
+          mkdir -p rel
+          gh release download "$TAG" -p SHA256SUMS -D rel --clobber
+          assets=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          while read -r hash fname; do
+            [ -n "$hash" ] || continue
+            [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad sha256 line: $hash $fname"; exit 1; }
+            [[ "$fname" =~ ^handraw-(windows|darwin)-(amd64|arm64)(-update)?\.(exe|zip)$ ]] || { echo "::error::disallowed asset name: $fname"; exit 1; }
+            grep -qxF "$fname" <<< "$assets" || { echo "::error::asset missing from release $TAG: $fname"; exit 1; }
+          done < rel/SHA256SUMS
+
+          go run -tags nogui ./tools/signsums sign "$TAG" rel/SHA256SUMS > rel/SHA256SUMS.sig
+          go run -tags nogui ./tools/signsums verify "$TAG" rel/SHA256SUMS rel/SHA256SUMS.sig "$PUB"
+          gh release upload "$TAG" rel/SHA256SUMS.sig --clobber
+
+          if [ "$PUBLISH" = "true" ]; then
+            newest=$(gh release list -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' |
+              { grep -E '^v[0-9]+(\.[0-9]+)*$' || true; } | sort -V | tail -1)
+            is_latest=true
+            if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$TAG" | sort -V | tail -1)" != "$TAG" ]; then
+              is_latest=false
+              echo "$newest is newer than $TAG; publishing without Latest mark"
+            fi
+            gh release edit "$TAG" --draft=false --latest="$is_latest"
+          fi
