@@ -84,6 +84,35 @@ func appendArticleHistory(msgs []providers.ChatMessage, history []articleEditHis
 	return msgs
 }
 
+func isNonJSONModeValidationMessage(msg string) bool {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if low == "" {
+		return false
+	}
+	for _, tok := range []string{
+		"messages_too_large",
+		"too_many_messages",
+		"too_many_images",
+		"empty_messages",
+		"invalid_messages",
+		"invalid_role",
+		"invalid_content_part_type",
+		"tools_too_large",
+		"too_many_tools",
+		"invalid_image_url",
+		"context_length_exceeded",
+		"maximum context length",
+		"单次对话文本总长度不能超过",
+		"单次请求最多附带",
+		"messages 不能为空",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldRetryWithoutJSONMode(err error) bool {
 	if err == nil {
 		return false
@@ -99,14 +128,23 @@ func shouldRetryWithoutJSONMode(err error) bool {
 	if errors.As(err, &he) {
 		return false
 	}
+	if site.IsDeterministicAPIError(err) {
+		return false
+	}
 	var se *site.APIError
 	if errors.As(err, &se) {
+		if isNonJSONModeValidationMessage(se.Message) {
+			return false
+		}
 		// Only 400/422 can stem from response_format/json_object incompatibility;
-		// auth/rate-limit/server timeouts must fail fast instead of doubling wait time (#514).
+		// auth/rate-limit/server timeouts must fail fast instead of doubling wait time (#514, #1003).
 		return se.Status == http.StatusBadRequest || se.Status == http.StatusUnprocessableEntity
 	}
 	var pe *providers.APIError
 	if errors.As(err, &pe) {
+		if isNonJSONModeValidationMessage(pe.Text) {
+			return false
+		}
 		return pe.Status == http.StatusBadRequest || pe.Status == http.StatusUnprocessableEntity
 	}
 	low := strings.ToLower(err.Error())
@@ -114,7 +152,8 @@ func shouldRetryWithoutJSONMode(err error) bool {
 		strings.Contains(low, "timed out") ||
 		strings.Contains(low, "deadline exceeded") ||
 		strings.Contains(low, "context canceled") ||
-		strings.Contains(low, "请求文字模型失败") {
+		strings.Contains(low, "请求文字模型失败") ||
+		isNonJSONModeValidationMessage(low) {
 		return false
 	}
 	return true

@@ -116,6 +116,12 @@ func TestCloudflare524ErrorTranslation(t *testing.T) {
 			{http.StatusBadGateway, "upstream_error"},
 			{http.StatusNotFound, "upstream_empty_result"},
 			{http.StatusBadRequest, "upstream_bad_params"},
+			{http.StatusBadRequest, "messages_too_large"},
+			{http.StatusBadRequest, "too_many_messages"},
+			{http.StatusBadRequest, "too_many_images"},
+			{http.StatusBadRequest, "empty_messages"},
+			{http.StatusBadRequest, "invalid_image_url"},
+			{http.StatusBadRequest, "tools_too_large"},
 		} {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yang0/handraw-client/internal/providers"
+	"github.com/yang0/handraw-client/internal/secrets"
 	"github.com/yang0/handraw-client/internal/settings"
 	"github.com/yang0/handraw-client/internal/site"
 )
@@ -493,8 +494,53 @@ func TestShouldRetryWithoutJSONModeSkipsTimeoutsAndRateLimits(t *testing.T) {
 	if shouldRetryWithoutJSONMode(&site.APIError{Status: http.StatusUnauthorized, Code: "login_required", Message: "auth"}) {
 		t.Fatal("must not retry on 401 auth error")
 	}
+	if shouldRetryWithoutJSONMode(&site.APIError{Status: http.StatusBadRequest, Code: "messages_too_large", Message: "单次对话文本总长度不能超过 120000 字符"}) {
+		t.Fatal("must not retry on 400 messages_too_large (#1003)")
+	}
+	if shouldRetryWithoutJSONMode(&site.APIError{Status: http.StatusBadRequest, Code: "too_many_images", Message: "单次请求最多附带 20 张图片"}) {
+		t.Fatal("must not retry on 400 too_many_images (#1003)")
+	}
+	if shouldRetryWithoutJSONMode(&providers.APIError{Status: http.StatusBadRequest, Text: "maximum context length exceeded"}) {
+		t.Fatal("must not retry on 400 maximum context length (#1003)")
+	}
 	if !shouldRetryWithoutJSONMode(&providers.APIError{Status: http.StatusBadRequest, Text: "response_format unsupported"}) {
 		t.Fatal("should allow fallback retry on 400 response_format error")
+	}
+}
+
+func TestExecuteHostChatWithJSONFallbackSkipsRetryOnMessagesTooLarge(t *testing.T) {
+	var calls int
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ai/chat" {
+			http.NotFound(w, r)
+			return
+		}
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"ok":false,"code":"messages_too_large","error":"单次对话文本总长度不能超过 120000 字符"}`))
+	}))
+	defer mock.Close()
+
+	srv, cancel := setupTestServer(t, mock.URL)
+	defer cancel()
+	_ = secrets.Set(secrets.SiteToken, "hwt_test_studio")
+	_, _ = settings.Update(func(st *settings.Settings) error {
+		st.DefaultTextModel = "site:auto"
+		return nil
+	})
+
+	_, err := srv.executeHostChatWithJSONFallback(context.Background(), hostChatRequest{
+		Scene:      "canvas",
+		Capability: "text",
+		Messages:   []providers.ChatMessage{{Role: "user", Content: "oversized prompt"}},
+		JSONMode:   true,
+	})
+	if err == nil {
+		t.Fatal("expected error from oversized /api/ai/chat request")
+	}
+	if calls != 1 {
+		t.Fatalf("expected exactly 1 /api/ai/chat call on 400 messages_too_large, got %d", calls)
 	}
 }
 
