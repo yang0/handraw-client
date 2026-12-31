@@ -341,7 +341,7 @@ function inferFailureTroubleshootingHint(rawErr, isByok) {
       : "所选生图模型暂不可用，请切换其他网站生图模型后重试。";
   }
   if (isContentSafetyError(s)) {
-    return "画面描述或画面文字可能触发了上游内容安全或版权过滤（如血腥/暴力描写或著名作品/作者名），可直接修改上方画面描述与画面文字后重新生成。";
+    return "画面描述、参考风格名或画面文字可能触发了上游内容安全或版权过滤（例如包含知名画师/作者名、作品名或敏感描写）。建议改用通用画风词描述（去掉作者/作品名），或切换其他生图模型后重新生成。";
   }
   const hasRefundedQuotaText = s.includes("退还额度") || s.includes("退还积分");
   if (
@@ -612,6 +612,7 @@ export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts =
   }
 
   if (sel.options.length === 0) {
+    sel.dataset.fallbackDefault = "1";
     sel.appendChild(el("option", { value: "site:gpt-image-2.6", title: "gpt-image-2.6（默认）" }, "gpt-image-2.6（默认）"));
   }
   const hasOption = (v) => Boolean(v) && Array.from(sel.options).some((o) => o.value === v);
@@ -629,6 +630,21 @@ export function buildGroupedModelSelect(modelsData = {}, currentRef = "", opts =
   syncSelectTitle();
   sel.addEventListener("change", syncSelectTitle);
   return sel;
+}
+
+export function getImageModelSeparationHint(modelsData = {}, sel = null) {
+  const hasCustomImageModels = Array.isArray(modelsData?.providers)
+    && modelsData.providers.some((p) => Array.isArray(p?.models) && p.models.length > 0);
+  if (hasCustomImageModels) return "";
+  const hasCustomTextModels = Array.isArray(modelsData?.textProviders)
+    && modelsData.textProviders.some((p) => Array.isArray(p?.models) && p.models.length > 0);
+  if (hasCustomTextModels) {
+    return "已添加的自定义文字模型仅用于对话和文案策划；如需使用自定义生图模型，请前往「设置 → 第三方接口」添加生图模型。";
+  }
+  if (sel?.dataset?.fallbackDefault === "1") {
+    return "当前未检测到可用生图模型，已默认使用 gpt-image-2.6；如需使用自定义生图模型，请前往「设置 → 第三方接口」添加生图模型。";
+  }
+  return "";
 }
 
 export function buildGroupedAIModelSelect(modelsData = {}, currentRef = "", capability = "text", scene = "") {
@@ -2331,6 +2347,38 @@ export async function renderCreate(root, ctx, params = {}) {
     el("span", { class: "sc-engine-pop-label" }, "画面渲染出图"),
     imageModelField
   );
+  const engineImageHintText = el("span", { style: { flex: "1 1 auto", minWidth: "0" } }, "");
+  const engineImageHintBtn = el("button", {
+    type: "button",
+    class: "btn-link-inline",
+    style: { flexShrink: "0", fontSize: "11.5px", padding: "0" },
+    onClick: () => {
+      closeEnginePopover();
+      ctx.go("settings", { tab: "settings-models" });
+    },
+  }, "前往设置 →");
+  const engineImageHint = el("div", {
+    class: "row hidden",
+    role: "note",
+    style: {
+      gap: "6px",
+      alignItems: "flex-start",
+      flexWrap: "wrap",
+      fontSize: "11.5px",
+      lineHeight: "1.45",
+      color: "var(--muted, #6b655e)",
+      padding: "6px 8px",
+      borderRadius: "8px",
+      background: "var(--surface-2, #f5f2ed)",
+      border: "1px solid var(--line, #e4ddd3)",
+    },
+  }, engineImageHintText, engineImageHintBtn);
+  function syncImageModelSeparationHint() {
+    const hint = getImageModelSeparationHint(modRes, modelSel);
+    engineImageHintText.textContent = hint;
+    engineImageHint.classList.toggle("hidden", !hint);
+  }
+  syncImageModelSeparationHint();
   const enginePopover = el("div", {
     class: "sc-engine-popover hidden",
     role: "dialog",
@@ -2341,7 +2389,8 @@ export async function renderCreate(root, ctx, params = {}) {
       el("span", { class: "muted", style: { fontSize: "11px" } }, "自动记忆偏好")
     ),
     enginePlanRow,
-    engineImageRow
+    engineImageRow,
+    engineImageHint
   );
 
   let enginePopoverOpen = false;
@@ -8389,6 +8438,7 @@ export async function renderCreate(root, ctx, params = {}) {
         textModelPicker = nextPicker;
       }
       syncSiteModelGuard();
+      syncImageModelSeparationHint();
       syncEngineCapsuleUI();
       if (state.modelRef !== prevEffModel) refreshQuote();
       if (res.loggedIn && !didInitialRecipesSync) {

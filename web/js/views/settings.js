@@ -2311,7 +2311,7 @@ export async function renderSettings(root, ctx, params = {}) {
   let lastApplyError = "";
   let dlUpdBtn = null;
   let applyUpdBtn = null;
-  const updActionsRow = el("div", { class: "row" });
+  const updActionsRow = el("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } });
   const updBannerSlot = el("div");
   const latestVerEl = el("strong", { class: "mono" }, curUpdState.latest || "未检查");
 
@@ -2418,7 +2418,7 @@ export async function renderSettings(root, ctx, params = {}) {
       }
       updActionsRow.appendChild(dlUpdBtn);
     }
-    updActionsRow.append(resUpdBtn, skillUpdBtn);
+    updActionsRow.append(resUpdBtn, skillUpdBtn, manualDownloadBtn);
 
     clear(updBannerSlot);
     const activeUpdError = lastApplyError || (!isDownloading && !isReady && curUpdState.error ? String(curUpdState.error) : "");
@@ -2578,6 +2578,12 @@ export async function renderSettings(root, ctx, params = {}) {
       }
     },
   }, builtinSkill?.updateAvailable && builtinSkill?.latestVersion ? `更新手绘 Skill (v${builtinSkill.latestVersion})` : "更新手绘 Skill");
+
+  const manualDownloadBtn = el("button", {
+    type: "button",
+    class: "btn btn-sm",
+    onClick: () => openURL(`${String(accRes?.siteBase || siteBase).replace(/\/+$/, "")}/download`),
+  }, "前往官网手动下载 ↗");
 
   const updStatusBadgeEl = el("span", { class: hasAnyUpdate ? "badge badge-accent" : "badge" },
     hasAnyUpdate ? "发现可更新内容" : (updLoading ? "检查中…" : `v${updRes.current || "?"}`)

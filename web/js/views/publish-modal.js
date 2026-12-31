@@ -284,6 +284,22 @@ export function formatWxKeepAliveHeartbeat(lastHeartbeatAt, nowMs = Date.now()) 
   return `上次心跳 ${formatMonthDayTime(ts)}`;
 }
 
+const PUB_RECENT_DISCONNECT_WINDOW_MS = 5 * 60 * 1000;
+const PUB_TRANSIENT_DISCONNECT_HINT = "扩展刚刚断开，正在等待自动重连（可点击刷新重试；若持续未恢复请检查浏览器扩展是否仍在运行）";
+const PUB_PREVIOUSLY_CONNECTED_DISCONNECT_HINT = "扩展已断开，请确认浏览器扩展正在运行（可点击刷新重试）";
+
+export function isPublisherTransientDisconnect(pubStatus, nowMs = Date.now()) {
+  if (!pubStatus || pubStatus.connected) return false;
+  for (const raw of [pubStatus.lastDisconnectedAt, pubStatus.lastSeenAt]) {
+    if (!raw) continue;
+    const ts = Date.parse(String(raw));
+    if (Number.isFinite(ts) && ts <= nowMs + 60000 && (nowMs - ts) <= PUB_RECENT_DISCONNECT_WINDOW_MS) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
   const connected = Boolean(pubStatus?.connected);
   const extVer = String(pubStatus?.extensionVersion || "").trim();
@@ -295,17 +311,23 @@ export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
   const outdated = connected && !ka && isPublisherVersionOlder(extVer, WX_KEEPALIVE_MIN_EXT_VERSION);
 
   if (!connected) {
+    const transient = isPublisherTransientDisconnect(pubStatus);
+    const wasEverConnected = Boolean(pubStatus?.everConnected);
     return {
       connected: false,
       outdated: false,
       hasData: false,
       status: "offline",
-      badge: "扩展未连接",
-      tone: "muted",
+      badge: transient ? "扩展暂断开" : (wasEverConnected ? "扩展已断开" : "扩展未连接"),
+      tone: transient ? "warn" : "muted",
       accountName: "",
-      primaryText: compact
-        ? "连接发布助手后可保持 3 天免扫码"
-        : "连接浏览器发布助手扩展后，可自动维持微信公众号 3 天登录态",
+      primaryText: transient
+        ? (compact ? "扩展刚刚断开，正在等待自动重连" : PUB_TRANSIENT_DISCONNECT_HINT)
+        : (wasEverConnected
+            ? (compact ? "扩展已断开，请确认浏览器扩展正在运行" : PUB_PREVIOUSLY_CONNECTED_DISCONNECT_HINT)
+            : (compact
+                ? "连接发布助手后可保持 3 天免扫码"
+                : "连接浏览器发布助手扩展后，可自动维持微信公众号 3 天登录态")),
       heartbeatText: "",
       lastError: "",
       enabled: ka ? Boolean(ka.enabled) : true,
@@ -437,7 +459,10 @@ export function formatWxKeepAliveActionError(err, pubStatus) {
   const raw = String(err?.message || err || "").trim();
   const extVer = String(pubStatus?.extensionVersion || "").trim();
   if (!pubStatus?.connected) {
-    return raw || "发布助手扩展未连接，请先在 Chrome / Edge 中打开并配对「手绘风多平台发布助手」";
+    if (raw) return raw;
+    if (isPublisherTransientDisconnect(pubStatus)) return PUB_TRANSIENT_DISCONNECT_HINT;
+    if (pubStatus?.everConnected) return PUB_PREVIOUSLY_CONNECTED_DISCONNECT_HINT;
+    return "发布助手扩展未连接，请先在 Chrome / Edge 中打开并配对「手绘风多平台发布助手」";
   }
   if (isPublisherVersionOlder(extVer, WX_KEEPALIVE_MIN_EXT_VERSION)) {
     return `当前发布助手为 v${extVer}，请在浏览器扩展页刷新加载最新 handraw-publisher（v${WX_KEEPALIVE_MIN_EXT_VERSION}+）后再试`;
@@ -623,7 +648,11 @@ export function openPublisherSetupModal(info = {}, { stacked = false } = {}) {
     connPill.className = "pub-conn-pill " + (on ? "is-on" : "is-off");
     connPill.textContent = on
       ? `🟢 发布助手已连接${stateInfo.extensionVersion ? ` (v${stateInfo.extensionVersion})` : ""}，可以直接同步草稿`
-      : "🟡 等待浏览器扩展连接（装好后将自动变绿，无需重启客户端）";
+      : (isPublisherTransientDisconnect(stateInfo)
+          ? `🟡 ${PUB_TRANSIENT_DISCONNECT_HINT}`
+          : (stateInfo.everConnected
+              ? `🟡 ${PUB_PREVIOUSLY_CONNECTED_DISCONNECT_HINT}`
+              : "🟡 等待浏览器扩展连接（装好后将自动变绿，无需重启客户端）"));
   };
 
   const guide = createPublisherGuidePanel({
@@ -642,7 +671,15 @@ export function openPublisherSetupModal(info = {}, { stacked = false } = {}) {
         stateInfo = { ...stateInfo, ...r };
         syncStatusPill();
         guide.sync();
-        if (notify) toast(stateInfo.connected ? "已检测到浏览器发布助手连接" : "暂未检测到扩展连接，请确认已在浏览器扩展页加载");
+        if (notify) {
+          toast(stateInfo.connected
+            ? "已检测到浏览器发布助手连接"
+            : (isPublisherTransientDisconnect(stateInfo)
+                ? PUB_TRANSIENT_DISCONNECT_HINT
+                : (stateInfo.everConnected
+                    ? PUB_PREVIOUSLY_CONNECTED_DISCONNECT_HINT
+                    : "暂未检测到浏览器扩展连接，请确认已在浏览器扩展页加载")));
+        }
       }
     } catch {
       if (notify) toast("检测连接失败");
@@ -1222,12 +1259,18 @@ export async function openPublishModal(opts = {}) {
   const renderStatusBar = () => {
     clear(statusBar);
     const connected = Boolean(statusData.connected);
+    const transient = !connected && isPublisherTransientDisconnect(statusData);
+    const wasEverConnected = !connected && Boolean(statusData.everConnected);
     const pill = el("span", { class: "pub-conn-pill " + (connected ? "is-on" : "is-off") },
       !statusLoaded
         ? "⏳ 正在检测浏览器发布助手连接状态…"
         : (connected
             ? `🟢 发布助手已连接${statusData.extensionVersion ? ` (v${statusData.extensionVersion})` : ""}`
-            : "🟡 浏览器发布助手未连接（手绘风社区仍可直接 API 发布）")
+            : (transient
+                ? `🟡 ${PUB_TRANSIENT_DISCONNECT_HINT}`
+                : (wasEverConnected
+                    ? `🟡 ${PUB_PREVIOUSLY_CONNECTED_DISCONNECT_HINT}`
+                    : "🟡 暂未检测到浏览器扩展连接（手绘风社区仍可直接 API 发布）")))
     );
     const rightBtns = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } },
       connected
@@ -1272,9 +1315,15 @@ export async function openPublishModal(opts = {}) {
           renderGuideHost();
           renderPlatforms();
           renderWxKeepAliveBar();
-          toast(statusData.connected ? "已连上浏览器发布助手" : "暂未检测到扩展连接，请按引导拖入加载");
+          toast(statusData.connected
+            ? "已连上浏览器发布助手"
+            : (isPublisherTransientDisconnect(statusData)
+                ? PUB_TRANSIENT_DISCONNECT_HINT
+                : (statusData.everConnected
+                    ? PUB_PREVIOUSLY_CONNECTED_DISCONNECT_HINT
+                    : "暂未检测到浏览器扩展连接，请按引导拖入加载")));
         },
-      }, "🔄 重检连接") : null
+      }, (transient || wasEverConnected) ? "🔄 刷新重试" : "🔄 重检连接") : null
     );
     statusBar.append(pill, rightBtns);
     const dw = String(statusData.duplicateWarning || "").trim();
@@ -1602,7 +1651,11 @@ export async function openPublishModal(opts = {}) {
             e.stopPropagation();
             revealInstallGuide();
           },
-        }, "需安装发布助手 · 查看 3 步引导 ↑");
+        }, isPublisherTransientDisconnect(statusData)
+          ? "扩展刚刚断开，等待重连 · 查看排障 ↑"
+          : (statusData.everConnected
+              ? "扩展已断开 · 查看排障 ↑"
+              : "需安装发布助手 · 查看 3 步引导 ↑"));
       } else if (auth.isAuthenticated) {
         authEl = el("span", { class: "pub-auth-ok" }, `✓ ${auth.username || "已登录"}`);
       } else {
@@ -2228,7 +2281,7 @@ export async function openPublishModal(opts = {}) {
   try {
     statusData = await api("GET", "/api/publisher/status");
     statusLoaded = true;
-    guideExpanded = !statusData.connected;
+    guideExpanded = !statusData.connected && !isPublisherTransientDisconnect(statusData);
     renderStatusBar();
     renderGuideHost();
     renderPlatforms();

@@ -45,8 +45,10 @@ type PublishBroker struct {
 	extVersion       string
 	extClientID      string
 	duplicateWarning string
-	connectedAt      time.Time
-	lastSeenAt       time.Time
+	connectedAt        time.Time
+	lastSeenAt         time.Time
+	everConnected      bool
+	lastDisconnectedAt time.Time
 	platformAuth     map[string]PublishPlatformAuth
 	pendingAuth      map[string]chan map[string]PublishPlatformAuth
 	weixinKeepAlive  map[string]any
@@ -639,9 +641,18 @@ func (b *PublishBroker) statusPayload() map[string]any {
 	connected := b.conn != nil
 	extVersion := b.extVersion
 	dupWarn := b.duplicateWarning
+	everConnected := b.everConnected
 	connectedAt := ""
 	if !b.connectedAt.IsZero() {
 		connectedAt = b.connectedAt.UTC().Format(time.RFC3339)
+	}
+	lastSeenAt := ""
+	if !b.lastSeenAt.IsZero() {
+		lastSeenAt = b.lastSeenAt.UTC().Format(time.RFC3339)
+	}
+	lastDisconnectedAt := ""
+	if !b.lastDisconnectedAt.IsZero() {
+		lastDisconnectedAt = b.lastDisconnectedAt.UTC().Format(time.RFC3339)
 	}
 	authCopy := make(map[string]PublishPlatformAuth, len(b.platformAuth)+1)
 	for k, v := range b.platformAuth {
@@ -670,9 +681,10 @@ func (b *PublishBroker) statusPayload() map[string]any {
 	}
 
 	extDir, extExists := b.srv.EnsurePublisherExtension()
-	return map[string]any{
+	payload := map[string]any{
 		"ok":                       true,
 		"connected":                connected,
+		"everConnected":            everConnected,
 		"extensionVersion":         extVersion,
 		"duplicateWarning":         dupWarn,
 		"connectedAt":              connectedAt,
@@ -683,6 +695,13 @@ func (b *PublishBroker) statusPayload() map[string]any {
 		"publishToken":             settings.EnsurePublishToken(),
 		"publishEndpoint":          b.srv.clipBaseURL(),
 	}
+	if lastSeenAt != "" {
+		payload["lastSeenAt"] = lastSeenAt
+	}
+	if lastDisconnectedAt != "" {
+		payload["lastDisconnectedAt"] = lastDisconnectedAt
+	}
+	return payload
 }
 
 func (s *Server) publisherStatus(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -1247,6 +1266,7 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 					b.conn = nil
 					b.connID = ""
 					b.extClientID = ""
+					b.lastDisconnectedAt = time.Now()
 				}
 				b.mu.Unlock()
 				continue
@@ -1273,6 +1293,7 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 		b.extClientID = incomingClientID
 		b.connectedAt = now
 		b.lastSeenAt = now
+		b.everConnected = true
 		if helloKeepAlive != nil {
 			b.weixinKeepAlive = copyMap(helloKeepAlive)
 		}
@@ -1322,6 +1343,7 @@ func (s *Server) publisherWS(w http.ResponseWriter, r *http.Request) {
 			b.conn = nil
 			b.connID = ""
 			b.extClientID = ""
+			b.lastDisconnectedAt = time.Now()
 		}
 		b.mu.Unlock()
 		if wasActive {
