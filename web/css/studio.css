@@ -20415,15 +20415,32 @@ dialog.modal.cti-modal .modal-body { flex: 1 1 auto; min-height: 0; display: fle
   color: #fff;
 }
 .ak-card-meta {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   padding: 10px 12px;
 }
 .ak-card-meta strong {
   font-size: 13.5px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ak-card-actions {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ak-card-action-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  justify-content: center;
   white-space: nowrap;
 }
 .ak-prompt-grid {
@@ -21592,49 +21609,8 @@ dialog.modal-asset-architect .modal-foot:empty {
 }
 .ak-card-zoom svg { width: 16px; height: 16px; }
 @media (prefers-reduced-motion: reduce) {
-  .ak-card-zoom, .ak-card-zoom:hover,
-  .ak-card-gen, .ak-card-gen:hover { transform: none; transition: none; }
+  .ak-card-zoom, .ak-card-zoom:hover { transform: none; transition: none; }
 }
-.ak-card-gen {
-  position: absolute;
-  top: 8px;
-  right: 44px;
-  width: 28px;
-  height: 28px;
-  border-radius: 999px;
-  border: 1px solid rgba(183, 66, 39, 0.34);
-  box-shadow: 0 2px 8px rgba(42, 28, 16, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.65);
-  background: rgba(255, 250, 240, 0.88);
-  color: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
-  padding: 0;
-  cursor: pointer;
-  opacity: 0;
-  z-index: 2;
-  transition: opacity 140ms ease, background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
-  -webkit-backdrop-filter: blur(6px);
-  backdrop-filter: blur(6px);
-}
-.ak-card:hover .ak-card-gen,
-.ak-card:focus-within .ak-card-gen,
-.ak-card-gen:focus-visible {
-  opacity: 0.92;
-}
-.ak-card-gen:hover:not(:disabled) {
-  opacity: 1;
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-  transform: scale(1.06);
-}
-.ak-card-gen:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-.ak-card-gen svg { width: 16px; height: 16px; }
 .ak-card-del {
   position: absolute;
   top: 8px;
@@ -21681,7 +21657,7 @@ dialog.modal-asset-architect .modal-foot:empty {
 }
 .ak-selection-count:empty,
 .ak-content.has-selection .ak-card-del,
-.ak-content.has-selection .ak-card-gen,
+.ak-content.has-selection .ak-card-actions,
 .ak-content.has-selection .ak-prompt-actions {
   display: none;
 }

@@ -662,7 +662,7 @@ export function renderAssetKits(root, ctx, params = {}) {
       } else {
         overlay?.remove();
       }
-      const button = card.querySelector(".ak-generate-one, .ak-card-gen");
+      const button = card.querySelector(".ak-generate-one");
       if (button) button.disabled = Boolean(genState) || Boolean(desState) || card.classList.contains("is-designing");
     });
     root.querySelectorAll(".ak-look-chip[data-ak-look-key], .ak-tree-row[data-ak-look-key]").forEach(chip => {
@@ -3848,6 +3848,7 @@ export function renderAssetKits(root, ctx, params = {}) {
           }
           if (["character", "prop", "scene"].includes(kind)) generatable.set(cKey, { kind, item, hasImg: Boolean(img) });
           const openDrawer = (event) => {
+            if (event?.target?.closest?.("button, input, textarea, select, label")) return;
             if (ui.selectedKeys.size || event.ctrlKey || event.metaKey || event.shiftKey) return togglePick(cKey, event);
             ui.drawerItem = { kind, itemId: item.id, lookId: target.id }; paint();
           };
@@ -3857,11 +3858,34 @@ export function renderAssetKits(root, ctx, params = {}) {
             return;
           }
           const failErr = (ui.batchGenJob?.kitId === kit.id && ui.batchGenJob?.failedKeys?.[kind === "character" ? cKey + ":" + target.id : cKey]) || "";
+          const genKey = generationKey(kind, item, target !== item ? target.id : "");
+          const canGenerate = ["character", "prop", "scene"].includes(kind);
+          const cardActions = canGenerate ? el("div", { class: "ak-card-actions" },
+            kind === "character" ? el("button", {
+              type: "button",
+              class: "btn btn-sm cs-launch ak-card-action-btn",
+              title: "打开角色工作台，编辑角色造型、档案和音色",
+              onClick: async (e) => {
+                e.stopPropagation();
+                if (await autosave.flush()) launchCharacterStudio(kit, item, { lookId: target.id });
+              },
+            }, "角色台") : null,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm ak-generate-one ak-card-action-btn" + (!img || failErr ? " btn-primary" : ""),
+              title: failErr ? `重试生图（上次失败：${failErr}）` : (img ? "重新生成定妆图" : "生成定妆图"),
+              disabled: Boolean(generationState(genKey)),
+              onClick: (e) => {
+                e.stopPropagation();
+                void openBatchGenerateModal(kit, [{ kind, item, hasImg: Boolean(img), force: true }]);
+              },
+            }, failErr ? "重试" : img ? "重新生图" : "生图")
+          ) : null;
           grid.appendChild(el("div", {
             role: "button",
             tabindex: "0",
             "data-ak-key": cKey,
-            "data-ak-target": generationKey(kind, item, target !== item ? target.id : ""),
+            "data-ak-target": genKey,
             class: `ak-card is-${kind}${isSel ? " is-active" : ""}${isChecked ? " is-checked" : ""}`,
             onClick: openDrawer,
             onKeydown: (e) => {
@@ -3886,36 +3910,7 @@ export function renderAssetKits(root, ctx, params = {}) {
                   e.stopPropagation();
                   openMediaLightbox({ items: galleryItems, index: galleryIdx, title: kit.name || title });
                 },
-              }, previewInkIcon("zoom")) : (["character", "prop", "scene"].includes(kind) ? el("button", {
-                type: "button",
-                class: "ak-card-gen",
-                title: failErr ? `重试生图（上次失败：${failErr}）` : "生成图片",
-                "aria-label": `为 ${title} 生成图片`,
-                disabled: Boolean(generationState(generationKey(kind, item, target !== item ? target.id : ""))),
-                onClick: (e) => {
-                  e.stopPropagation();
-                  void openBatchGenerateModal(kit, [{ kind, item, hasImg: false, force: true }]);
-                },
-              }, (() => {
-                const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-                svg.setAttribute("viewBox", "0 0 24 24");
-                svg.setAttribute("aria-hidden", "true");
-                svg.setAttribute("fill", "none");
-                svg.setAttribute("stroke", "currentColor");
-                svg.setAttribute("stroke-linecap", "round");
-                svg.setAttribute("stroke-linejoin", "round");
-                [
-                  ["M11.5 3.5Q12.2 9.4 17.8 10.2Q12.1 11 11.4 17Q10.6 11 5 10.1Q10.7 9.4 11.5 3.5Z", "1.75"],
-                  ["M18.6 14.4L18.8 18.8M16.4 16.6L20.8 16.5", "1.65"],
-                  ["M5.4 16.8L5.5 19.6M4.1 18.2L6.9 18.1", "1.45"],
-                ].forEach(([d, w]) => {
-                  const p = document.createElementNS(svg.namespaceURI, "path");
-                  p.setAttribute("d", d);
-                  p.setAttribute("stroke-width", w);
-                  svg.appendChild(p);
-                });
-                return svg;
-              })()) : null),
+              }, previewInkIcon("zoom")) : null,
               el("button", {
                 type: "button",
                 class: "ak-card-del",
@@ -3933,7 +3928,8 @@ export function renderAssetKits(root, ctx, params = {}) {
               el("div", { class: "ak-meta-title" }, el("strong", { title }, title),
                 status ? el("span", { class: "ak-status" }, status) : null),
               el("span", { class: "muted", style: { fontSize: "11.5px" } }, sub),
-              kind === "character" ? voiceBadge(kit, item, target) : null
+              kind === "character" ? voiceBadge(kit, item, target) : null,
+              cardActions
             )
           ));
         };
