@@ -22584,8 +22584,43 @@ dialog.modal-pick-chapter .modal-body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 12px;
   padding: 48px 24px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.ns-empty-cta-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.ns-empty-import-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 36px 40px;
+  max-width: 560px;
+  width: 100%;
+  border-radius: 16px;
+  background: var(--paper, #fbf7f0);
+  border: 1.5px dashed var(--line, #ded2bf);
+  box-shadow: 0 8px 24px rgba(35, 31, 27, 0.05);
+}
+.ns-import-hero-btn {
+  padding: 12px 32px;
+  min-height: 46px;
+  font-size: 15.5px;
+  font-weight: 600;
+  border-radius: 10px;
+  letter-spacing: 0.02em;
+  box-shadow: 0 6px 16px rgba(196, 56, 38, 0.22);
+}
+.ns-import-hero-btn:hover {
+  box-shadow: 0 8px 20px rgba(196, 56, 38, 0.30);
 }
 
 /* --- Immersive Reader (#661) --- */

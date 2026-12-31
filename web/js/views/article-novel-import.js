@@ -330,14 +330,28 @@ export async function openNovelImportModal({
       return;
     }
     st.busy = true;
-    st.busyText = "正在写入文章工作台…";
+    st.busyText = novelStudioMode ? "正在写入有声漫工作台…" : "正在写入文章工作台…";
     paint();
     try {
-      if (novelStudioMode?.dir) {
+      if (novelStudioMode && (novelStudioMode.dir || novelStudioMode.autoCreate)) {
+        let targetDir = String(novelStudioMode.dir || "").trim();
+        const bookTitle = (st.title || "").trim() || "未命名小说";
+        if (!targetDir && novelStudioMode.autoCreate) {
+          st.busyText = "正在创建有声漫项目并写入章节…";
+          paint();
+          const created = await api("POST", "/api/novel-studio/projects/create", {
+            title: bookTitle,
+            dir: "",
+            createSubdir: true,
+            createAssetKit: true,
+          });
+          targetDir = String(created?.dir || "").trim();
+          if (!targetDir) throw new Error("自动创建有声漫项目失败");
+        }
         const payload = {
-          dir: novelStudioMode.dir,
+          dir: targetDir,
           previewId: st.previewId,
-          title: (st.title || "").trim() || "未命名小说",
+          title: bookTitle,
           targetVolumeDir: st.targetVolumeDir || "",
           targetVolumeName: st.targetVolumeName || "",
           strategy: st.strategy,
@@ -357,7 +371,7 @@ export async function openNovelImportModal({
         }
         const res = await api("POST", "/api/novel-studio/import/commit", payload);
         closeSelf();
-        onImported?.(res);
+        onImported?.({ ...res, projectDir: targetDir });
         return;
       }
       const payload = {

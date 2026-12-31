@@ -603,7 +603,20 @@ export async function renderNovelStudio(host, {
   }
 
   function openImportIntoProject() {
-    if (!st.activeDir) { openCreateProjectModal(); return; }
+    if (!st.activeDir) {
+      void openNovelImportModal({
+        novelStudioMode: {
+          dir: "",
+          autoCreate: true,
+          volumes: [],
+        },
+        onImported: async (res) => {
+          toast(`✓ 已自动创建有声漫项目并导入 ${res.totalImported || 0} 章（${res.volumeCount || 1} 卷）`);
+          await loadProjects(res.projectDir || "", true);
+        },
+      });
+      return;
+    }
     void openNovelImportModal({
       novelStudioMode: {
         dir: st.activeDir,
@@ -614,6 +627,23 @@ export async function renderNovelStudio(host, {
         await loadTree(false);
       },
     });
+  }
+
+  function renderCenteredImportPrompt(subtitle = "") {
+    return el("div", { class: "ns-empty-stage" },
+      el("div", { class: "ns-empty-import-card" },
+        el("div", { style: { fontSize: "42px", lineHeight: "1" } }, "📖"),
+        el("h2", { style: { margin: 0, fontSize: "19px" } }, "当前项目还没有导入小说"),
+        el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.65", maxWidth: "480px", textAlign: "center" } },
+          subtitle || "导入整本或单章小说即可自动分卷拆章，随后开展剧本改写、角色定妆、分镜出图与配音成片。支持 TXT / Markdown / DOCX / EPUB 或直接粘贴原文。"
+        ),
+        el("button", {
+          type: "button",
+          class: "btn btn-primary ns-import-hero-btn",
+          onClick: openImportIntoProject,
+        }, "📖 导入小说 / 粘贴原文")
+      )
+    );
   }
 
   function openProjectSwitcherModal() {
@@ -1041,26 +1071,28 @@ export async function renderNovelStudio(host, {
         ),
         pipelineCards
       ),
-      el("div", { class: "anb-list" },
-        ...st.flatChapters.map((ch, idx) => {
-          const badge = getChapterStageBadge(ch);
-          return el("div", { class: "anb-row" },
-            el("span", { class: "anb-seq mono muted" }, String(idx + 1).padStart(3, "0")),
-            el("div", { class: "anb-row-main", onClick: () => { st.tab = "read"; void loadChapter(ch.key); } },
-              el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-                el("strong", { class: "anb-row-title" }, ch.title),
-                ch.hookScore >= 4 ? el("span", { class: "anb-st is-done" }, `${"★".repeat(ch.hookScore)} 名场面`) : null
-              ),
-              el("span", { class: "anb-row-prev muted" }, ch.summary || ch.preview || "")
-            ),
-            el("span", { class: `anb-st ${badge.badgeCls}` }, badge.label),
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "read"; void loadChapter(ch.key); } }, "读"),
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "rewrite"; void loadChapter(ch.key); } }, "改"),
-            el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "storyboard"; void loadChapter(ch.key); } }, "分镜"),
-            el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { st.tab = "video"; void loadChapter(ch.key); } }, "配音成片")
-          );
-        })
-      )
+      st.flatChapters.length === 0
+        ? renderCenteredImportPrompt("还没有导入小说章节，点击下方按钮即可导入小说或直接粘贴原文并自动拆章。")
+        : el("div", { class: "anb-list" },
+            ...st.flatChapters.map((ch, idx) => {
+              const badge = getChapterStageBadge(ch);
+              return el("div", { class: "anb-row" },
+                el("span", { class: "anb-seq mono muted" }, String(idx + 1).padStart(3, "0")),
+                el("div", { class: "anb-row-main", onClick: () => { st.tab = "read"; void loadChapter(ch.key); } },
+                  el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
+                    el("strong", { class: "anb-row-title" }, ch.title),
+                    ch.hookScore >= 4 ? el("span", { class: "anb-st is-done" }, `${"★".repeat(ch.hookScore)} 名场面`) : null
+                  ),
+                  el("span", { class: "anb-row-prev muted" }, ch.summary || ch.preview || "")
+                ),
+                el("span", { class: `anb-st ${badge.badgeCls}` }, badge.label),
+                el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "read"; void loadChapter(ch.key); } }, "读"),
+                el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "rewrite"; void loadChapter(ch.key); } }, "改"),
+                el("button", { type: "button", class: "btn btn-sm", onClick: () => { st.tab = "storyboard"; void loadChapter(ch.key); } }, "分镜"),
+                el("button", { type: "button", class: "btn btn-sm btn-primary", onClick: () => { st.tab = "video"; void loadChapter(ch.key); } }, "配音成片")
+              );
+            })
+          )
     );
     stage.appendChild(wrap);
   }
@@ -1102,9 +1134,13 @@ export async function renderNovelStudio(host, {
             el("span", { class: "muted", style: { fontSize: "12px", lineHeight: "1.55" } }, "一键携带定妆资产进入分镜导演台批量生图，搭配多角色音色直出有声漫视频。")
           )
         ),
-        el("div", { class: "row", style: { gap: "10px", marginTop: "10px" } },
-          el("button", { type: "button", class: "btn btn-primary", onClick: openCreateProjectModal }, "＋ 新建有声漫项目"),
-          el("button", { type: "button", class: "btn", onClick: () => void openExistingProjectDir() }, "📂 打开已有目录")
+        el("div", { class: "ns-empty-cta-stack" },
+          el("button", { type: "button", class: "btn btn-primary ns-import-hero-btn", onClick: openImportIntoProject }, "📖 导入小说开始创作"),
+          el("div", { class: "muted", style: { fontSize: "12px" } }, "支持 TXT / Markdown / DOCX / EPUB 或直接粘贴原文，自动建项目并智能拆章"),
+          el("div", { class: "row", style: { gap: "10px", marginTop: "4px", justifyContent: "center", flexWrap: "wrap" } },
+            el("button", { type: "button", class: "btn btn-sm", onClick: openCreateProjectModal }, "＋ 新建空白项目"),
+            el("button", { type: "button", class: "btn btn-sm", onClick: () => void openExistingProjectDir() }, "📂 打开已有目录")
+          )
         ),
         migrateBox
       ));
@@ -1186,6 +1222,11 @@ export async function renderNovelStudio(host, {
     const curIdx = st.flatChapters.findIndex((c) => c.key === st.selectedKey);
     const prevHandoff = curIdx > 0 ? (st.flatChapters[curIdx - 1]?.handoffSummary || "") : "";
 
+    if (st.flatChapters.length === 0 && st.tab !== "overview") {
+      stage.appendChild(renderCenteredImportPrompt());
+      return;
+    }
+
     if (st.tab === "read") {
       st.disposeTab = renderNovelReader(stage, {
         assetKit: st.readiness.kit?.id === st.manifest?.assetKitId ? st.readiness.kit : null,
@@ -1211,6 +1252,7 @@ export async function renderNovelStudio(host, {
         onGoRewrite: () => { st.tab = "rewrite"; paintMain(); },
         onTurnComic: () => goStoryboardInPlace(),
         onOriginalSaved: (res) => { if (res?.key) st.selectedKey = res.key; void loadTree(); },
+        onImportNovel: openImportIntoProject,
       });
     } else if (st.tab === "rewrite") {
       st.disposeTab = renderNovelRewrite(stage, {

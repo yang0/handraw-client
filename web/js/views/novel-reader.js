@@ -132,13 +132,24 @@ export function renderNovelReader(host, {
   onGoRewrite = null,
   onTurnComic = null,
   onOriginalSaved = null,
+  onImportNovel = null,
 } = {}) {
   clear(host);
   if (!chapterData) {
+    const isNoChapters = totalChapters <= 0;
     host.appendChild(el("div", { class: "ns-empty-stage" },
-      el("div", { style: { fontSize: "34px" } }, "📖"),
-      el("strong", null, "请从左侧目录选择一章开始阅读"),
-      el("span", { class: "muted", style: { fontSize: "12.5px" } }, "支持原作、改写稿与左右对照三种模式；超长网文可直接流式阅读，无需提前解压文件。")
+      el("div", { class: "ns-empty-import-card" },
+        el("div", { style: { fontSize: "40px", lineHeight: "1" } }, "📖"),
+        el("h3", { style: { margin: 0, fontSize: "18px" } }, isNoChapters ? "还没有导入小说" : "请从左侧目录选择一章开始阅读"),
+        el("p", { class: "muted", style: { margin: 0, fontSize: "13px", lineHeight: "1.65", maxWidth: "460px", textAlign: "center" } },
+          isNoChapters
+            ? "点击下方按钮导入本地小说文件（TXT / Markdown / DOCX / EPUB）或直接粘贴原文，自动智能分卷拆章。"
+            : "支持原作、改写稿与左右对照三种模式；超长网文可直接流式阅读，无需提前解压文件。"
+        ),
+        isNoChapters && typeof onImportNovel === "function"
+          ? el("button", { type: "button", class: "btn btn-primary ns-import-hero-btn", onClick: () => onImportNovel() }, "📖 导入小说")
+          : null
+      )
     ));
     return () => {};
   }
