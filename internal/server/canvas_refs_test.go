@@ -355,9 +355,9 @@ func TestBuiltinCanvasTemplatesIncludeCharacterConsistency(t *testing.T) {
 		"output":         true,
 	}
 	for _, tpl := range payload.Builtin {
-		if tpl.ID == "tpl_single_poster" || tpl.ID == "tpl_wallpaper_suite" {
-			// Single poster/cover (#643) and 5-device wallpaper suite (#996) intentionally
-			// use 0 character-casting nodes (wallpaper_suite uses a "垫图重绘" master reference).
+		if tpl.ID == "tpl_single_poster" || tpl.ID == "tpl_wallpaper_suite" || tpl.ID == "tpl_image_fission" {
+			// Single poster/cover (#643), same-image 5-device wallpaper suite (#996/#997), and
+			// source-image fission (#997) intentionally use 0 character-casting nodes.
 			continue
 		}
 		nodeTypes := make(map[string]string, len(tpl.Nodes))

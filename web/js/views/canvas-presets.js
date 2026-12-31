@@ -307,10 +307,10 @@ export const CANVAS_PRESETS = [
     id: "wallpaper_suite",
     templateId: "tpl_wallpaper_suite",
     icon: "🖼️",
-    badge: "五端壁纸+样机",
+    badge: "同图五端+样机",
     title: "壁纸五件套工作台",
-    desc: "先 1K 低成本试样定稿，再套模板一键生成电脑 / 笔记本 / 平板 / 手机 / 手表五端高清壁纸与多设备展示首图",
-    topicPlaceholder: "例如：秋日窗边打盹的橘猫书房",
+    desc: "先 1K 试样定稿 1 张（或直接拖入成图），再严格保持同一张壁纸画面，无缝延展 PC / 笔记本 / 平板 / 手机 / 手表五端不同尺寸与展示样机（绝不换主题）",
+    topicPlaceholder: "例如：秋日窗边打盹的橘猫书房（只填单张主图主题）",
     controls: {
       topic: true,
       packPreset: ["classic", "creator", "ultrawide"],
@@ -323,6 +323,34 @@ export const CANVAS_PRESETS = [
       packPreset: "classic",
       sampleCount: 2,
       finalResolution: "2k",
+      includeCopy: false,
+      platform: "xiaohongshu",
+    },
+  },
+  {
+    id: "image_fission",
+    templateId: "tpl_image_fission",
+    icon: "🧬",
+    badge: "1图裂变多张",
+    title: "图片裂变工作流",
+    desc: "输入 1 张源图，按你指定的裂变方向（四季/视角/新场景/光影/自定义指令）批量裂变多张同主题不同画面，还可自由衔接壁纸五件套",
+    topicPlaceholder: "补充自定义裂变方向（例如：裂变成春夏秋冬四景，或周一到周五打工日常）",
+    controls: {
+      fissionDirection: ["seasons", "angles", "scenes", "moods", "ecommerce", "custom"],
+      topic: true,
+      pageCount: [4, 6, 8],
+      ratio: ["16:9", "3:4", "9:16", "1:1"],
+      finalResolution: ["1k", "2k", "4k"],
+      includeWallpaperChain: true,
+      includeCopy: true,
+    },
+    defaults: {
+      fissionDirection: "seasons",
+      topic: "",
+      pageCount: 4,
+      ratio: "16:9",
+      finalResolution: "2k",
+      includeWallpaperChain: false,
       includeCopy: false,
       platform: "xiaohongshu",
     },
@@ -344,6 +372,295 @@ const LEGACY_NOVEL_PROMO_PRESET = {
     novelCompact: false,
   },
 };
+
+export const FISSION_DIRECTIONS = [
+  {
+    id: "seasons",
+    label: "四季/时辰变换",
+    hint: "保持原图主题与画风基因，裂变春夏秋冬或晨/午/暮/夜不同时间光影",
+    seeds: [
+      "裂变方向：春日清晨柔光——薄雾初散、嫩绿新芽与柔和晨光衬托同主题画面，保持源图画风与配色基因，纯净无文字",
+      "裂变方向：盛夏午后晴空——通透明亮日光、浓郁绿荫与斑驳光影展现活力氛围，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：金秋黄昏暖阳——斜阳长影、琥珀枫叶与温暖晚霞营造治愈故事感，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：冬夜静谧微光——轻雪飘落、静谧蓝调夜色与温暖室内灯火交织，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：雨后初霁微光——湿润空气、地面倒影与云缝透出的丁达尔光线，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：深夜星河微光——深邃夜空星点与柔和月光轻拂主体轮廓，保持源图画风与核心主题，纯净无文字",
+    ],
+  },
+  {
+    id: "angles",
+    label: "景别/视角变换",
+    hint: "同主题不同镜头语言：远景全景 / 中景 / 特写 / 俯拍 / 仰拍",
+    seeds: [
+      "裂变方向：宏大远景全景视角——拉远机位呈现完整空间环境与纵深层次，保持源图画风与主题，纯净无文字",
+      "裂变方向：沉浸中景叙事视角——黄金分割中景突出主体与周围环境细节互动，保持源图画风与主题，纯净无文字",
+      "裂变方向：细腻微距特写视角——近景聚焦核心元素材质纹理与光影细节，浅景深虚化背景，保持源图画风，纯净无文字",
+      "裂变方向：高空微俯拍视角——从斜上方俯瞰整体构图秩序与场景几何美感，保持源图画风与主题，纯净无文字",
+      "裂变方向：低机位仰拍视角——低角度仰视增强画面张力与天空留白空间感，保持源图画风与主题，纯净无文字",
+      "裂变方向：侧逆光剪影视角——从侧面切入捕捉轮廓光与空气透视感，保持源图画风与主题，纯净无文字",
+    ],
+  },
+  {
+    id: "scenes",
+    label: "同系新场景延展",
+    hint: "保留源图画风与核心主角/物件，延展到不同地点与剧情瞬间",
+    seeds: [
+      "裂变方向：同系场景延展 1（静谧窗边角落）——保持源图画风与核心元素，置于温暖自然光洒落的室内窗边新场景，纯净无文字",
+      "裂变方向：同系场景延展 2（林间小径漫步）——保持源图画风与核心元素，置于微风拂过树影婆娑的户外自然场景，纯净无文字",
+      "裂变方向：同系场景延展 3（街角咖啡馆/市集）——保持源图画风与核心元素，融入富有生活烟火气的街角空间，纯净无文字",
+      "裂变方向：同系场景延展 4（海边/山巅眺望）——保持源图画风与核心元素，置于开阔治愈的海岸或山巅远眺画面，纯净无文字",
+      "裂变方向：同系场景延展 5（雨夜暖灯小屋）——保持源图画风与核心元素，置于窗外细雨、屋内暖灯的温馨夜晚场景，纯净无文字",
+      "裂变方向：同系场景延展 6（花海/草坪野餐）——保持源图画风与核心元素，置于开阔明媚的户外花海草坪场景，纯净无文字",
+    ],
+  },
+  {
+    id: "moods",
+    label: "光影/情绪变体",
+    hint: "同主题切换不同色彩情绪：暖阳治愈 / 蓝调静谧 / 霓虹梦幻 / 复古胶片",
+    seeds: [
+      "裂变方向：暖阳治愈奶油色调——柔光漫射、温暖米黄与低饱和柔和氛围，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：清冷静谧莫兰迪蓝调——静谧冷雾、清澈水光与克制高级感，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：梦幻霓虹暮色光晕——晚霞紫粉与柔和荧光点缀出奇幻浪漫氛围，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：复古胶片暖褐质感——轻微颗粒、怀旧暖棕光影与故事电影感，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：高对比戏剧光影——明暗交错的斜射光柱突出立体感与层次，保持源图画风与核心主题，纯净无文字",
+      "裂变方向：清新水彩春日明调——轻盈通透的淡彩与干净呼吸感，保持源图画风与核心主题，纯净无文字",
+    ],
+  },
+  {
+    id: "ecommerce",
+    label: "电商多场景卖点",
+    hint: "保持同一产品外观，裂变居家 / 办公 / 户外 / 细节特写 / 礼盒场景",
+    seeds: [
+      "裂变方向：简约棚拍高级主图——严格保持源图产品外观材质，干净柔和渐变背景与精准高光布光，纯净无文字",
+      "裂变方向：温馨居家使用场景——严格保持源图产品外观，置于原木桌面与自然窗光的真实生活空间，纯净无文字",
+      "裂变方向：高效办公桌搭场景——严格保持源图产品外观，搭配清爽桌面物件展现现代质感，纯净无文字",
+      "裂变方向：户外阳光便携场景——严格保持源图产品外观，置于户外露营或咖啡桌自然日光下，纯净无文字",
+      "裂变方向：材质工艺微距特写——严格保持源图产品外观，近景聚焦核心纹理质感与精致做工细节，纯净无文字",
+      "裂变方向：礼盒氛围陈列场景——严格保持源图产品外观，搭配精致礼盒与温暖氛围布景，纯净无文字",
+    ],
+  },
+  {
+    id: "custom",
+    label: "自定义方向",
+    hint: "完全由你用一句话指定裂变方式与方向",
+    seeds: [
+      "裂变变体 1：保留源图画风、主色调与核心主题基因，按自定义裂变方向创作第 1 个差异化新画面，构图完整，纯净无文字",
+      "裂变变体 2：保留源图画风、主色调与核心主题基因，按自定义裂变方向创作第 2 个差异化新画面，构图完整，纯净无文字",
+      "裂变变体 3：保留源图画风、主色调与核心主题基因，按自定义裂变方向创作第 3 个差异化新画面，构图完整，纯净无文字",
+      "裂变变体 4：保留源图画风、主色调与核心主题基因，按自定义裂变方向创作第 4 个差异化新画面，构图完整，纯净无文字",
+    ],
+  },
+];
+
+function buildSameImageWallpaperPrompts(pack) {
+  return (pack?.slots || []).map((slot) =>
+    `严格保持参考定稿图的同一张壁纸画面、同一核心主体、场景与光影细节（严禁更换主题、严禁重画新场景或新增无关元素），仅按「${slot.label}（${slot.ratio}）」屏幕比例做边缘背景自然无缝外扩延展与安全区适配：${slot.hint}；纯净壁纸画面，严禁出现任何文字、水印、LOGO、时间数字或设备屏幕边框`
+  );
+}
+
+const SAME_IMAGE_MASTER_REF_NOTE =
+  "【严禁换主题！严格保持同一张壁纸画面】完整保留参考定稿图的同一场景、同一主体、同一构图元素、笔触与光影细节；绝不更换主题、绝不改画新物件，仅按目标屏幕比例对边缘背景做自然无缝外扩延展（outpainting）与安全区微调，禁止变形拉伸，画面中严禁出现设备边框、文字或水印";
+
+export function buildWallpaperAdapterSubflow({
+  packPreset = "classic",
+  finalResolution = "2k",
+  primaryStyle = "FA-002",
+  originX = 840,
+  originY = 56,
+  idPrefix = "",
+} = {}) {
+  const packs = getWallpaperPackPresets();
+  const safePackId = packs[packPreset] ? packPreset : "classic";
+  const pack = packs[safePackId];
+  const res = ["1k", "2k", "4k"].includes(finalResolution) ? finalResolution : "2k";
+  const p = idPrefix ? `${idPrefix}_` : "";
+  const refId = `${p}ref_master`;
+  const paramsId = `${p}params_suite`;
+  const outId = `${p}out_suite`;
+  const mockupId = `${p}mockup1`;
+
+  const nodes = [
+    {
+      id: refId,
+      type: "reference",
+      title: "定稿锁定（选 1 张图，同图适配五端）",
+      sourceMode: "upload",
+      refMode: "bundle",
+      defaultRole: "垫图重绘",
+      defaultNote: SAME_IMAGE_MASTER_REF_NOTE,
+      refs: [],
+      x: originX,
+      y: originY,
+    },
+    {
+      id: paramsId,
+      type: "parameters",
+      title: `五端同图尺寸适配模板（${pack.label}）`,
+      presetId: "wallpaper_suite",
+      mode: "zip",
+      x: originX,
+      y: originY + 504,
+      fieldOrder: ["prompt", "style1", "ratio", "mode", "fileName"],
+      fields: {
+        prompt: buildSameImageWallpaperPrompts(pack),
+        style1: [primaryStyle],
+        ratio: pack.slots.map((s) => s.ratio),
+        mode: ["pure-image"],
+        fileName: pack.slots.map((s) => s.fileName),
+      },
+      themeRefHints: pack.slots.map(() => ""),
+    },
+    {
+      id: outId,
+      type: "output",
+      title: "五端同图高清批量出图",
+      mode: "cartesian",
+      resolution: res,
+      repeat: 1,
+      x: originX + 440,
+      y: originY + 164,
+    },
+    {
+      id: mockupId,
+      type: "device_mockup",
+      title: "多设备样机首图与像素打包",
+      packPreset: safePackId,
+      resolutionTier: res,
+      aspect: "4:3",
+      backdrop: "auto",
+      x: originX + 820,
+      y: originY + 164,
+    },
+  ];
+  const edges = [
+    { id: `e_${p}wp_ref_out`, from: refId, to: outId },
+    { id: `e_${p}wp_par_out`, from: paramsId, to: outId },
+    { id: `e_${p}wp_out_mk`, from: outId, to: mockupId },
+    { id: `e_${p}wp_ref_mk`, from: refId, to: mockupId },
+  ];
+  return { nodes, edges, entryNodeId: refId, outputNodeId: outId, mockupNodeId: mockupId, pack };
+}
+
+export function buildImageFissionSubflow({
+  fissionDirection = "seasons",
+  topic = "",
+  pageCount = 4,
+  ratio = "16:9",
+  finalResolution = "2k",
+  primaryStyle = "FA-002",
+  originX = 40,
+  originY = 56,
+  idPrefix = "",
+} = {}) {
+  const dirObj = FISSION_DIRECTIONS.find((d) => d.id === fissionDirection) || FISSION_DIRECTIONS[0];
+  const cnt = Math.max(2, Math.min(12, Number(pageCount) || 4));
+  const res = ["1k", "2k", "4k"].includes(finalResolution) ? finalResolution : "2k";
+  const safeRatio = String(ratio || "16:9").trim() || "16:9";
+  const cleanTopic = String(topic || "").trim();
+  const p = idPrefix ? `${idPrefix}_` : "";
+  const refId = `${p}ref_source`;
+  const planId = `${p}fission_plan`;
+  const paramsId = `${p}params_fission`;
+  const outId = `${p}out_fission`;
+
+  const starterPrompts = Array.from({ length: cnt }, (_, idx) => {
+    const base = dirObj.seeds[idx % dirObj.seeds.length];
+    return cleanTopic
+      ? `基于源图风格与主题，围绕「${cleanTopic}」进行裂变（变体 ${idx + 1}）——${base}`
+      : base;
+  });
+
+  const nodes = [
+    {
+      id: refId,
+      type: "reference",
+      title: "1. 源图输入（上传或接上游出图）",
+      sourceMode: "upload",
+      refMode: "bundle",
+      defaultRole: "画风参考",
+      defaultNote: "保留源图的画风、笔触、主色调与核心视觉基因，按裂变指令创作同主题但不同画面内容的新衍生图",
+      refs: [],
+      x: originX,
+      y: originY,
+    },
+    {
+      id: planId,
+      type: "custom_node",
+      title: "2. 裂变方向规划器",
+      icon: "🧬",
+      description: "按你指定的裂变方向与保持度，将 1 张源图拆解为多条同主题但画面各异的衍生分镜",
+      runtime: "ai_text",
+      outputKind: "parameters",
+      x: originX + 420,
+      y: originY,
+      fields: [
+        {
+          key: "direction",
+          label: "裂变方向",
+          kind: "select",
+          options: FISSION_DIRECTIONS.map((d) => d.label),
+          value: dirObj.label,
+        },
+        {
+          key: "customRule",
+          label: "自定义裂变指令（可选）",
+          kind: "textarea",
+          placeholder: "例如：把这只橘猫裂变成周一到周五打工状态，或按五大传统节日裂变",
+          value: cleanTopic,
+        },
+        {
+          key: "count",
+          label: "裂变张数",
+          kind: "number",
+          value: cnt,
+        },
+        {
+          key: "preserveLevel",
+          label: "原图元素保持度",
+          kind: "select",
+          options: ["仅借画风与主色", "保持主角换新场景", "保持构图换光影季节"],
+          value: "保持主角换新场景",
+        },
+      ],
+      promptTemplate:
+        "请根据用户指定的裂变方向（{{direction}}）、自定义裂变指令（{{customRule}}）以及原图元素保持度（{{preserveLevel}}），结合源图或上游主题（{{input}}），输出 {{count}} 条彼此画面内容明确不同、但严格保持源图画风与主题基因的衍生生图提示词。每条 45~85 字，具体描述新时间/新场景/新视角/新光影与可见细节，绝不重复。",
+    },
+    {
+      id: paramsId,
+      type: "parameters",
+      title: "3. 裂变分镜参数",
+      presetId: "image_fission",
+      mode: "zip",
+      x: originX + 840,
+      y: originY,
+      fieldOrder: ["prompt", "style1", "ratio", "mode"],
+      fields: {
+        prompt: starterPrompts,
+        style1: [primaryStyle],
+        ratio: [safeRatio],
+        mode: ["pure-image"],
+      },
+      themeRefHints: starterPrompts.map(() => ""),
+    },
+    {
+      id: outId,
+      type: "output",
+      title: "4. 批量裂变出图",
+      mode: "cartesian",
+      resolution: res,
+      repeat: 1,
+      x: originX + 1280,
+      y: originY,
+    },
+  ];
+  const edges = [
+    { id: `e_${p}fs_ref_plan`, from: refId, to: planId },
+    { id: `e_${p}fs_plan_par`, from: planId, to: paramsId },
+    { id: `e_${p}fs_par_out`, from: paramsId, to: outId },
+    { id: `e_${p}fs_ref_out`, from: refId, to: outId },
+  ];
+  return { nodes, edges, entryNodeId: refId, outputNodeId: outId, planNodeId: planId, paramsNodeId: paramsId, dirObj };
+}
 
 export function getPresetDef(presetId) {
   return CANVAS_PRESETS.find((p) => p.id === presetId) || null;
@@ -680,21 +997,24 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       ? `${topic}，高清艺术壁纸构图，画面干净舒展，严禁出现任何文字、水印、LOGO 或设备边框`
       : "秋日窗边打盹的橘猫书房，暖阳透过木窗洒落，高清艺术壁纸构图，严禁出现任何文字、水印、LOGO 或设备边框";
 
-    const suitePrompts = pack.slots.map((slot) => {
-      const parts = [
-        topic ? `壁纸画面主题：${topic}` : "沿用定稿样图主题与氛围的高清艺术壁纸",
-        `适配终端：${slot.label}（${slot.ratio}）`,
-        `构图要求：${slot.hint}`,
-        "纯净壁纸画面，严禁出现任何文字、水印、LOGO、时间数字或设备屏幕边框",
-      ];
-      return parts.join("；");
+    const adapter = buildWallpaperAdapterSubflow({
+      packPreset,
+      finalResolution,
+      primaryStyle,
+      originX: 840,
+      originY: 56,
     });
+    // Keep numbered step titles aligned with 0..5 flow
+    adapter.nodes[0].title = "2. 定稿锁定（选 1 张图，同图适配五端）";
+    adapter.nodes[1].title = `3. 五端同图尺寸适配模板（${pack.label}）`;
+    adapter.nodes[2].title = "4. 五端同图高清批量出图";
+    adapter.nodes[3].title = "5. 多设备样机首图与像素打包";
 
     const nodes = [
       {
         id: "params_draft",
         type: "parameters",
-        title: "0. 壁纸主题与试样参数",
+        title: "0. 单张壁纸主题与试样参数",
         presetId: "wallpaper_suite",
         mode: "cartesian",
         x: 40,
@@ -718,66 +1038,13 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
         x: 460,
         y: 56,
       },
-      {
-        id: "ref_master",
-        type: "reference",
-        title: "2. 定稿锁定（点选试样或拖入原图）",
-        sourceMode: "upload",
-        refMode: "bundle",
-        defaultRole: "垫图重绘",
-        defaultNote: "严格沿用此定稿样图的画风、主色调、光影与核心元素，按目标设备屏幕比例自然重绘延展构图，禁止变形拉伸，画面中严禁出现设备边框、文字或水印",
-        refs: [],
-        x: 840,
-        y: 56,
-      },
-      {
-        id: "params_suite",
-        type: "parameters",
-        title: "3. 五端规格模板",
-        presetId: "wallpaper_suite",
-        mode: "zip",
-        x: 840,
-        y: 560,
-        fieldOrder: ["prompt", "style1", "ratio", "mode", "fileName"],
-        fields: {
-          prompt: suitePrompts,
-          style1: [primaryStyle],
-          ratio: pack.slots.map((s) => s.ratio),
-          mode: ["pure-image"],
-          fileName: pack.slots.map((s) => s.fileName),
-        },
-        themeRefHints: pack.slots.map(() => ""),
-      },
-      {
-        id: "out_suite",
-        type: "output",
-        title: "4. 五端高清批量出图",
-        mode: "cartesian",
-        resolution: finalResolution,
-        repeat: 1,
-        x: 1280,
-        y: 220,
-      },
-      {
-        id: "mockup1",
-        type: "device_mockup",
-        title: "5. 多设备样机首图与像素打包",
-        packPreset,
-        resolutionTier: finalResolution,
-        aspect: "4:3",
-        backdrop: "auto",
-        x: 1660,
-        y: 220,
-      },
+      ...adapter.nodes,
     ];
 
     const edges = [
       { id: "e_wp_1", from: "params_draft", to: "out_draft" },
       { id: "e_wp_2", from: "out_draft", to: "ref_master" },
-      { id: "e_wp_3", from: "ref_master", to: "out_suite" },
-      { id: "e_wp_4", from: "params_suite", to: "out_suite" },
-      { id: "e_wp_5", from: "out_suite", to: "mockup1" },
-      { id: "e_wp_6", from: "ref_master", to: "mockup1" },
+      ...adapter.edges,
     ];
 
     if (includeCopy) {
@@ -788,7 +1055,7 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
           title: "小红书种草文案",
           platform: "xiaohongshu",
           tone: "干货种草",
-          requirement: "围绕这套多端高清壁纸五件套，突出一图延展五端、锁屏不挡时间、精准像素无压缩，生成高互动种草标题、正文与标签",
+          requirement: "围绕这套同一张壁纸适配五端的高清五件套，突出一图无缝延展五端、锁屏不挡时间、精准像素无压缩，生成高互动种草标题、正文与标签",
           x: 1660,
           y: 840,
         },
@@ -810,11 +1077,11 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
     }
 
     const nodePreview = [
-      { id: "params_draft", type: "parameters", label: "🎛️ 壁纸主题与试样", detail: `16:9 纯图 · 画风 ${primaryStyle}` },
+      { id: "params_draft", type: "parameters", label: "🎛️ 单张壁纸主题与试样", detail: `16:9 纯图 · 画风 ${primaryStyle}` },
       { id: "out_draft", type: "output", label: "🧪 1K 试样出图", detail: `先出 ${sampleCount} 张 1K 低成本试样` },
-      { id: "ref_master", type: "reference", label: "📌 定稿锁定", detail: "点选满意样图或拖入本地图，锁定画风主色" },
-      { id: "params_suite", type: "parameters", label: `📐 ${pack.label}规格`, detail: `${pack.slots.map((s) => s.ratio).join(" / ")} 按序延展` },
-      { id: "out_suite", type: "output", label: "🚀 五端高清批量出图", detail: `${pack.slots.length} 张 · ${resUpper} 清晰度` },
+      { id: "ref_master", type: "reference", label: "📌 定稿锁定（1 张主图）", detail: "点选满意样图或拖入本地图，严格锁死同一画面" },
+      { id: "params_suite", type: "parameters", label: `📐 ${pack.label}同图尺寸模板`, detail: `${pack.slots.map((s) => s.ratio).join(" / ")} 纯边缘外扩，绝不换主题` },
+      { id: "out_suite", type: "output", label: "🚀 五端同图高清批量出图", detail: `${pack.slots.length} 张同图适配 · ${resUpper} 清晰度` },
       { id: "mockup1", type: "device_mockup", label: "📱 多设备样机与打包", detail: `0 成本 5 端展示首图 + ${resUpper} 精准像素 ZIP` },
       ...(includeCopy
         ? [
@@ -828,7 +1095,109 @@ export function buildPresetProposal(presetId, rawConfig, { catalog, builtins } =
       presetId: def.id,
       presetConfig: { ...cfg, packPreset, sampleCount, finalResolution, includeCopy },
       title: topic ? `${topic.slice(0, 14)} · 壁纸五件套` : `壁纸五件套 · ${pack.label}`,
-      summary: `1K 试样 ${sampleCount} 张定稿 → ${pack.label}（${pack.slots.length} 端 ${resUpper} 高清延展）→ 0 成本多设备样机首图与精准像素打包${includeCopy ? " + 小红书种草笔记" : ""}`,
+      summary: `1K 试样 ${sampleCount} 张定稿 1 张 → 同一张壁纸无缝延展 ${pack.label}（${pack.slots.length} 端 ${resUpper}）→ 0 成本多设备样机与像素打包${includeCopy ? " + 小红书种草笔记" : ""}`,
+      workflowType: "custom_graph",
+      nodePreview,
+      recommendedStyles: recStyles,
+      nodes,
+      edges,
+    };
+  }
+
+  if (def.id === "image_fission") {
+    const fissionDirection = FISSION_DIRECTIONS.some((d) => d.id === cfg.fissionDirection)
+      ? cfg.fissionDirection
+      : "seasons";
+    const fissionCount = Math.max(2, Math.min(12, Number(cfg.pageCount || def.defaults.pageCount || 4)));
+    const finalResolution = ["1k", "2k", "4k"].includes(cfg.finalResolution)
+      ? cfg.finalResolution
+      : "2k";
+    const resUpper = finalResolution.toUpperCase();
+    const includeWallpaperChain = Boolean(cfg.includeWallpaperChain);
+    const includeCopy = Boolean(cfg.includeCopy);
+    const fissionRatio = String(cfg.ratio || def.defaults.ratio || "16:9");
+
+    const fission = buildImageFissionSubflow({
+      fissionDirection,
+      topic,
+      pageCount: fissionCount,
+      ratio: fissionRatio,
+      finalResolution,
+      primaryStyle,
+      originX: 40,
+      originY: 56,
+    });
+    const nodes = [...fission.nodes];
+    const edges = [...fission.edges];
+    const nodePreview = [
+      { id: "ref_source", type: "reference", label: "🖼️ 源图输入", detail: "上传 1 张源图或连上游出图节点" },
+      { id: "fission_plan", type: "custom_node", label: "🧬 裂变方向规划器", detail: `${fission.dirObj.label} · 拆解 ${fissionCount} 条新画面` },
+      { id: "params_fission", type: "parameters", label: "🎛️ 裂变分镜参数", detail: `${fissionCount} 张同主题不同画面 · ${fissionRatio}` },
+      { id: "out_fission", type: "output", label: "🚀 批量裂变出图", detail: `${fissionCount} 张 · ${resUpper} 清晰度` },
+    ];
+
+    let tailOutId = fission.outputNodeId;
+    let tailX = 1700;
+    if (includeWallpaperChain) {
+      const adapter = buildWallpaperAdapterSubflow({
+        packPreset: "classic",
+        finalResolution,
+        primaryStyle,
+        originX: 1700,
+        originY: 56,
+      });
+      nodes.push(...adapter.nodes);
+      edges.push(
+        { id: "e_fs_chain_wp", from: fission.outputNodeId, to: adapter.entryNodeId },
+        ...adapter.edges
+      );
+      nodePreview.push(
+        { id: adapter.entryNodeId, type: "reference", label: "📌 衔接定稿锁定", detail: "从裂变图中挑 1 张点「✓ 设为定稿」" },
+        { id: adapter.outputNodeId, type: "output", label: "🖼️ 衔接五端壁纸适配", detail: `同图延展 5 端尺寸 · ${resUpper}` },
+        { id: adapter.mockupNodeId, type: "device_mockup", label: "📱 五端样机与打包", detail: "0 成本多设备首图 + 像素 ZIP" }
+      );
+      tailOutId = adapter.mockupNodeId;
+      tailX = 2520;
+    }
+
+    if (includeCopy) {
+      nodes.push(
+        {
+          id: "copy1",
+          type: "copy",
+          title: "小红书裂变组图文案",
+          platform: "xiaohongshu",
+          tone: "干货种草",
+          requirement: `围绕这组「${fission.dirObj.label}」一图裂变出来的 ${fissionCount} 张同风格衍生作品，撰写高吸引力的标题、正文与话题标签`,
+          x: includeWallpaperChain ? 2520 : 1700,
+          y: includeWallpaperChain ? 840 : 56,
+        },
+        {
+          id: "post1",
+          type: "post",
+          title: "小红书裂变笔记",
+          platform: "xiaohongshu",
+          x: includeWallpaperChain ? 2940 : 2100,
+          y: includeWallpaperChain ? 420 : 56,
+        }
+      );
+      edges.push(
+        { id: "e_fs_copy_par", from: fission.paramsNodeId, to: "copy1" },
+        { id: "e_fs_copy_out", from: fission.outputNodeId, to: "copy1" },
+        { id: "e_fs_post_img", from: tailOutId, to: "post1" },
+        { id: "e_fs_post_copy", from: "copy1", to: "post1" }
+      );
+      nodePreview.push(
+        { id: "copy1", type: "copy", label: "📝 小红书组图文案", detail: "同步生成爆款标题与标签" },
+        { id: "post1", type: "post", label: "📕 小红书笔记", detail: "汇总成图与文案一键预览发布" }
+      );
+    }
+
+    return {
+      presetId: def.id,
+      presetConfig: { ...cfg, fissionDirection, pageCount: fissionCount, ratio: fissionRatio, finalResolution, includeWallpaperChain, includeCopy },
+      title: topic ? `${topic.slice(0, 14)} · 图片裂变` : `图片裂变 · ${fission.dirObj.label}`,
+      summary: `1 张源图 → 按「${fission.dirObj.label}」裂变 ${fissionCount} 张同主题不同画面（${fissionRatio} · ${resUpper}）${includeWallpaperChain ? " → 自由衔接壁纸五件套同图多端适配" : ""}${includeCopy ? " + 小红书笔记" : ""}`,
       workflowType: "custom_graph",
       nodePreview,
       recommendedStyles: recStyles,
@@ -1169,27 +1538,38 @@ export function applySlotFillToProposal(proposal, fill) {
   }
 
   if (proposal.presetId === "wallpaper_suite") {
+    // Only polish the single master draft prompt (`params_draft`) — NEVER replace `params_suite`
+    // with 5 different scenes/themes; Stage 2 strictly adapts the ONE locked master image (#997).
     const pages = Array.isArray(fill.pages) ? fill.pages : [];
-    const baseTopic = String(proposal.presetConfig?.topic || fill.title || "").trim();
+    const singleMasterTopic = String(pages[0]?.topic || proposal.presetConfig?.topic || fill.title || "").trim();
     const draftNode = nodes.find((n) => n.id === "params_draft");
-    const suiteNode = nodes.find((n) => n.id === "params_suite");
-    if (baseTopic && draftNode?.fields) {
-      draftNode.fields.prompt = [`${baseTopic}，高清艺术壁纸构图，画面干净舒展，严禁出现任何文字、水印、LOGO 或设备边框`];
+    if (singleMasterTopic && draftNode?.fields) {
+      draftNode.fields.prompt = [
+        singleMasterTopic.includes("严禁出现任何文字")
+          ? singleMasterTopic
+          : `${singleMasterTopic}，高清艺术壁纸单张主图，画面干净舒展，严禁出现任何文字、水印、LOGO 或设备边框`,
+      ];
     }
-    if (suiteNode?.fields) {
-      const packs = getWallpaperPackPresets();
-      const packId = proposal.presetConfig?.packPreset || "classic";
-      const pack = packs[packId] || packs.classic;
-      suiteNode.fields.prompt = pack.slots.map((slot, idx) => {
-        const slotPageTopic = (packId === "classic" && pages.length >= pack.slots.length)
-          ? String(pages[idx]?.topic || "").trim()
-          : "";
-        if (slotPageTopic) {
-          return `${slotPageTopic}；纯净壁纸画面，严禁出现任何文字、水印、LOGO、时间数字或设备屏幕边框`;
-        }
-        const topic = baseTopic || String(fill.title || "高清手绘艺术壁纸").trim();
-        return `壁纸画面主题：${topic}；适配终端：${slot.label}（${slot.ratio}）；构图要求：${slot.hint}；纯净壁纸画面，严禁出现任何文字、水印、LOGO、时间数字或设备屏幕边框`;
-      });
+    const copyNode = nodes.find((n) => n.type === "copy");
+    if (copyNode && typeof fill.copyRequirement === "string" && fill.copyRequirement.trim()) {
+      copyNode.requirement = fill.copyRequirement.trim();
+    }
+    return proposal;
+  }
+
+  if (proposal.presetId === "image_fission") {
+    const pages = Array.isArray(fill.pages) ? fill.pages : [];
+    const paramsFission = nodes.find((n) => n.id === "params_fission");
+    if (paramsFission?.fields && pages.length) {
+      paramsFission.fields.prompt = pages
+        .map((pg) => String(pg?.topic || "").trim())
+        .filter(Boolean);
+    }
+    const planNode = nodes.find((n) => n.id === "fission_plan");
+    const customRule = String(proposal.presetConfig?.topic || "").trim();
+    if (planNode && Array.isArray(planNode.fields) && customRule) {
+      const rf = planNode.fields.find((f) => f.key === "customRule");
+      if (rf) rf.value = customRule;
     }
     const copyNode = nodes.find((n) => n.type === "copy");
     if (copyNode && typeof fill.copyRequirement === "string" && fill.copyRequirement.trim()) {

@@ -405,8 +405,8 @@ func builtinTemplates() []workflowTemplate {
 		},
 		{
 			ID:   "tpl_wallpaper_suite",
-			Name: "五端壁纸全套（1K 试样 → 定稿锁定 → 五端高清 → 多设备样机打包）",
-			Desc: "6 节点多设备壁纸流水线：1K 试样挑出满意主图 → 锁定为定稿参考 → 一键延展 PC 16:9 / 笔记本 3:2 / 平板 4:3 / 手机 9:16 / 手表 4:5 高清五件套 → 0 成本多设备样机首图与精准像素打包",
+			Name: "壁纸五件套（1K 试样定稿 → 同图延展五端尺寸 → 多设备样机打包）",
+			Desc: "6 节点同图多端壁纸流水线：1K 试样挑出 1 张定稿图（或直接上传原图）→ 严格保持同一张壁纸画面不换主题，仅按 PC 16:9 / 笔记本 3:2 / 平板 4:3 / 手机 9:16 / 手表 4:5 无缝外扩延展 → 0 成本多设备样机首图与精准像素打包",
 			Tier: "core",
 			Nodes: []any{
 				map[string]any{
@@ -428,18 +428,18 @@ func builtinTemplates() []workflowTemplate {
 					"refMode":     "bundle",
 					"refs":        []any{},
 					"defaultRole": "垫图重绘",
-					"defaultNote": "严格沿用此定稿样图的画风、主色调、光影与核心元素，按目标设备屏幕比例自然重绘延展构图，禁止变形拉伸，画面中严禁出现设备边框、文字或水印",
+					"defaultNote": "【严禁换主题！严格保持同一张壁纸画面】完整保留参考定稿图的同一场景、同一主体、同一构图元素、笔触与光影细节；绝不更换主题或重画新物件，仅按目标屏幕比例对边缘背景做自然无缝外扩延展（outpainting）与安全区微调，禁止变形拉伸，严禁出现设备边框、文字或水印",
 				},
 				map[string]any{
-					"id": "params_suite", "type": "parameters", "title": "4. 五端规格模板", "mode": "zip", "x": 876, "y": 560,
+					"id": "params_suite", "type": "parameters", "title": "4. 五端同图尺寸适配模板", "mode": "zip", "x": 876, "y": 560,
 					"fieldOrder": []string{"prompt", "style1", "ratio", "mode", "fileName"},
 					"fields": map[string]any{
 						"prompt": []string{
-							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 16:9 横屏大视野全景延展构图，左右舒展平衡，适合台式宽屏桌面壁纸，纯画面无设备边框与文字",
-							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 3:2 均衡构图延展，底部预留清爽 Dock 呼吸空间，主体清晰舒展，适合笔记本壁纸，纯画面无设备边框与文字",
-							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 4:3 均衡构图延展，主体稳定居中偏下，适配平板 Pad 桌面与分屏视野，纯画面无设备边框与文字",
-							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 9:16 竖屏构图延展，顶部 22% 留出干净天空或柔和纯色背景作为锁屏时钟区，主体位于中下部，纯画面无设备边框与文字",
-							"严格沿用定稿样图的画风、色彩、光影与核心主体，按 4:5 表盘极简微距构图聚焦核心视觉元素，居中突出、边缘干净低干扰，适合智能手表表盘，纯画面无设备边框与文字",
+							"严格保持参考定稿图的同一张壁纸画面、同一核心主体与场景细节（严禁更换主题或重画新场景），仅按「台式宽屏（16:9）」比例做左右边缘自然无缝外扩延展，画面舒展平衡，纯画面无设备边框与文字",
+							"严格保持参考定稿图的同一张壁纸画面、同一核心主体与场景细节（严禁更换主题或重画新场景），仅按「笔记本（3:2）」比例做边缘无缝延展，底部略留清爽 Dock 呼吸空间，纯画面无设备边框与文字",
+							"严格保持参考定稿图的同一张壁纸画面、同一核心主体与场景细节（严禁更换主题或重画新场景），仅按「平板 Pad（4:3）」比例做上下边缘自然延展，核心主体居中偏下，纯画面无设备边框与文字",
+							"严格保持参考定稿图的同一张壁纸画面、同一核心主体与场景细节（严禁更换主题或重画新场景），仅按「手机（9:16）」竖屏比例向上下自然无缝延展背景，顶部 22% 留出干净背景给锁屏时钟，主体位于中下部，纯画面无设备边框与文字",
+							"严格保持参考定稿图的同一张壁纸画面、同一核心主体与场景细节（严禁更换主题或重画新场景），仅按「手表（4:5）」比例取景重构并聚焦核心视觉主体，边缘干净低干扰，纯画面无设备边框与文字",
 						},
 						"style1":   []string{"FA-002"},
 						"ratio":    []string{"16:9", "3:2", "4:3", "9:16", "4:5"},
@@ -448,7 +448,7 @@ func builtinTemplates() []workflowTemplate {
 					},
 				},
 				map[string]any{
-					"id": "out_suite", "type": "output", "title": "5. 五端高清批量出图", "mode": "cartesian", "repeat": 1, "resolution": "2k", "x": 1336, "y": 180,
+					"id": "out_suite", "type": "output", "title": "5. 五端同图高清批量出图", "mode": "cartesian", "repeat": 1, "resolution": "2k", "x": 1336, "y": 180,
 				},
 				map[string]any{
 					"id": "mockup1", "type": "device_mockup", "title": "6. 多设备样机首图与像素打包", "packPreset": "classic", "resolutionTier": "2k", "aspect": "4:3", "backdrop": "auto", "x": 1716, "y": 180,
@@ -461,6 +461,60 @@ func builtinTemplates() []workflowTemplate {
 				map[string]any{"id": "e_ws4", "from": "params_suite", "to": "out_suite"},
 				map[string]any{"id": "e_ws5", "from": "out_suite", "to": "mockup1"},
 				map[string]any{"id": "e_ws6", "from": "ref_master", "to": "mockup1"},
+			},
+		},
+		{
+			ID:   "tpl_image_fission",
+			Name: "图片裂变（1 张源图 → 自定方向裂变多张同主题新图）",
+			Desc: "4 节点图片裂变流水线：上传 1 张源图（或接上游出图）→ 用 AI 裂变规划器指定四季/视角/新场景/光影或自定义裂变方向 → 批量生成多张同风格同主题的新画面，可自由衔接壁纸五件套或小红书笔记",
+			Tier: "core",
+			Nodes: []any{
+				map[string]any{
+					"id": "ref_source", "type": "reference", "title": "1. 源图输入（上传或接上游出图）", "x": 36, "y": 56,
+					"sourceMode":  "upload",
+					"refMode":     "bundle",
+					"refs":        []any{},
+					"defaultRole": "画风参考",
+					"defaultNote": "保留源图的画风、笔触、主色调与核心视觉基因，按裂变指令创作同主题但不同画面内容的新衍生图",
+				},
+				map[string]any{
+					"id": "fission_plan", "type": "custom_node", "title": "2. 裂变方向规划器", "icon": "🧬",
+					"description": "按你指定的裂变方向与保持度，将 1 张源图拆解为多条同主题但画面各异的衍生分镜",
+					"runtime":     "ai_text",
+					"outputKind":  "parameters",
+					"x":           456, "y": 56,
+					"fields": []map[string]any{
+						{"key": "direction", "label": "裂变方向", "kind": "select", "options": []string{"四季/时辰变换", "景别/视角变换", "同系新场景延展", "光影/情绪变体", "电商多场景卖点", "自定义方向"}, "value": "四季/时辰变换"},
+						{"key": "customRule", "label": "自定义裂变指令（可选）", "kind": "textarea", "placeholder": "例如：把这只橘猫裂变成春夏秋冬四个季节的不同画面，或周一到周五的日常", "value": ""},
+						{"key": "count", "label": "裂变张数", "kind": "number", "value": 4},
+						{"key": "preserveLevel", "label": "原图元素保持度", "kind": "select", "options": []string{"仅借画风与主色", "保持主角换新场景", "保持构图换光影季节"}, "value": "保持主角换新场景"},
+					},
+					"promptTemplate": "请根据用户选择的裂变方向（{{direction}}）、自定义裂变指令（{{customRule}}）以及原图元素保持度（{{preserveLevel}}），基于源图或上游主题（{{input}}），生成 {{count}} 条彼此画面内容明确不同、但保持同一画风与主题基因的衍生生图提示词。每条 45~85 字，具体描述新时间/新地点/新视角/新光影与可见细节，绝不重复。",
+				},
+				map[string]any{
+					"id": "params_fission", "type": "parameters", "title": "3. 裂变分镜参数", "mode": "zip", "x": 876, "y": 56,
+					"fieldOrder": []string{"prompt", "style1", "ratio", "mode"},
+					"fields": map[string]any{
+						"prompt": []string{
+							"沿用源图画风、主色调与核心主题基因，裂变变体 1（春日清晨柔光）：细雨初霁的清新晨雾与嫩绿枝叶衬托主体，舒展构图，纯净无文字",
+							"沿用源图画风、主色调与核心主题基因，裂变变体 2（盛夏午后晴空）：通透阳光与斑驳树影增强画面活力，丰富环境细节，纯净无文字",
+							"沿用源图画风、主色调与核心主题基因，裂变变体 3（金秋黄昏暖阳）：落日长影与温暖枫叶色调营造治愈故事感，纯净无文字",
+							"沿用源图画风、主色调与核心主题基因，裂变变体 4（冬夜静谧微光）：轻雪与温暖室内灯火交织出静谧氛围，纯净无文字",
+						},
+						"style1": []string{"FA-002"},
+						"ratio":  []string{"16:9"},
+						"mode":   []string{"pure-image"},
+					},
+				},
+				map[string]any{
+					"id": "out_fission", "type": "output", "title": "4. 批量裂变出图", "mode": "cartesian", "repeat": 1, "resolution": "2k", "x": 1316, "y": 56,
+				},
+			},
+			Edges: []any{
+				map[string]any{"id": "e_fs1", "from": "ref_source", "to": "fission_plan"},
+				map[string]any{"id": "e_fs2", "from": "fission_plan", "to": "params_fission"},
+				map[string]any{"id": "e_fs3", "from": "params_fission", "to": "out_fission"},
+				map[string]any{"id": "e_fs4", "from": "ref_source", "to": "out_fission"},
 			},
 		},
 	}

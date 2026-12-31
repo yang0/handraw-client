@@ -1237,14 +1237,28 @@ export function createCanvasArchitectController({
   async function fillAndMaterializePreset(proposal, topicInputEl = null) {
     if (!proposal || presetFillBusy || state.architectBusy) return;
     const cfg = proposal.presetConfig || {};
-    const topic = String(cfg.topic || "").trim();
+    const rawTopic = String(cfg.topic || "").trim();
+    const fissionDirLabels = {
+      seasons: "四季/时辰变换",
+      angles: "景别/视角变换",
+      scenes: "同系新场景延展",
+      moods: "光影/情绪变体",
+      ecommerce: "电商多场景卖点",
+      custom: "自定义方向",
+    };
+    const isFissionPreset = proposal.presetId === "image_fission";
+    const fissionDirId = String(cfg.fissionDirection || "seasons");
+    const fissionDirLabel = fissionDirLabels[fissionDirId] || fissionDirId;
+    const topic = rawTopic || (isFissionPreset && fissionDirId !== "custom" ? fissionDirLabel : "");
     if (!topic) {
-      toast("请先在上方填入一个主题，再点「AI 填充」；或直接点「铺设空白框架」自己填写");
-      if (topicInputEl && typeof topicInputEl.focus === "function") topicInputEl.focus();
+      toast(isFissionPreset
+        ? "请先在上方填写自定义裂变方向，或直接点「铺设空白框架」进入画布配置"
+        : "请先在上方填入一个主题，再点「AI 填充」；或直接点「铺设空白框架」自己填写");
+      if (topicInputEl && typeof topicInputEl.focus === "function") topicInputEl.focus({ preventScroll: true });
       return;
     }
     if (cfg.assetKitId) await loadAssetKitDetail(cfg.assetKitId);
-    const fresh = buildInstantPresetProposal(proposal.presetId, { ...cfg, topic });
+    const fresh = buildInstantPresetProposal(proposal.presetId, { ...cfg, topic: rawTopic });
     Object.assign(proposal, fresh);
     proposal.presetConfig = {
       ...(proposal.presetConfig || {}),
@@ -1254,13 +1268,15 @@ export function createCanvasArchitectController({
       sourceArticleTitle: cfg.sourceArticleTitle || "",
       sourceArticlePath: cfg.sourceArticlePath || "",
     };
-    let effectiveTopic = topic;
+    let effectiveTopic = isFissionPreset
+      ? (rawTopic ? `裂变方向：${fissionDirLabel}；补充要求：${rawTopic}` : `裂变方向：${fissionDirLabel}`)
+      : topic;
     if (cfg.assetKitId && Array.isArray(cfg.selectedCharIds) && cfg.selectedCharIds.length > 0) {
       const kit = assetKitDetailsCache.get(cfg.assetKitId);
       const chosen = (kit?.characters || []).filter((c) => cfg.selectedCharIds.includes(c.id));
       if (chosen.length > 0) {
         const roster = chosen.map((c) => `${c.name}（${c.appearance || c.roleTag || ""}）`).join("；");
-        effectiveTopic = `${topic}\n【必须使用以下已锁定出场角色（勿改名）】：${roster}`;
+        effectiveTopic = `${effectiveTopic}\n【必须使用以下已锁定出场角色（勿改名）】：${roster}`;
       }
     }
     presetFillBusy = true;
@@ -1271,7 +1287,7 @@ export function createCanvasArchitectController({
         topic: effectiveTopic,
         sourceContent: String(cfg.sourceContent || "").trim() || undefined,
         characterCount: Number(cfg.characterCount || 0),
-        pageCount: Number(cfg.pageCount || 1),
+        pageCount: proposal.presetId === "wallpaper_suite" ? 1 : Number(cfg.pageCount || 1),
         ratio: String(cfg.ratio || "3:4"),
         platform: String(cfg.platform || "xiaohongshu"),
         layouts: Array.isArray(cfg.layouts) && cfg.layouts.length ? cfg.layouts : undefined,
@@ -1283,6 +1299,10 @@ export function createCanvasArchitectController({
       applyAssetKitToProposal(proposal, proposal.presetConfig);
       if (res?.degraded) {
         toast("AI 填词暂不可用，已为你铺设完整空白骨架，可直接手动填写");
+      } else if (proposal.presetId === "wallpaper_suite") {
+        toast("✓ AI 已润色单张主图主题，正在铺设五端同图适配工作流…");
+      } else if (isFissionPreset) {
+        toast("✓ AI 已规划好裂变分镜，正在铺设图片裂变工作流…");
       } else {
         toast("✓ AI 已填好人设与分镜，正在铺设工作流…");
       }
@@ -1307,8 +1327,10 @@ export function createCanvasArchitectController({
     const intro = preset.id === "novel_promo"
       ? "小说导入与拆章已统一迁移到「文章」工作台！推荐直接从文章选章进入精简 3 节点画布，或点下方直接导入新小说。"
       : (preset.id === "wallpaper_suite"
-          ? `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。在下方填好壁纸主题、选择终端套餐与分辨率，点「✨ AI 填充壁纸主题并创建」或直接铺设框架即可。`
-          : `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。在下方填好主题并微调角色数/页数/比例，点「✨ AI 填充人设与分镜并创建」或直接铺设空白框架即可。`);
+          ? `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。先 1K 试样定稿 1 张主图，再严格保持同一张壁纸画面无缝延展五端不同尺寸（绝不换主题）。`
+          : (preset.id === "image_fission"
+              ? `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。上传 1 张源图并指定裂变方向，即可批量裂变多张同主题不同画面，还能自由衔接壁纸五件套。`
+              : `已为你准备好「${preset.title}」确定性蓝图（当前 ${proposal.nodes.length} 节点）。在下方填好主题并微调角色数/页数/比例，点「✨ AI 填充人设与分镜并创建」或直接铺设空白框架即可。`));
     state.architectMessages = [
       {
         id: "m_" + Math.random().toString(36).slice(2, 8),
@@ -1822,13 +1844,28 @@ export function createCanvasArchitectController({
           el("span", { class: "muted", style: { fontSize: "11px" } }, "或直接铺设空白画布粘贴短篇")
         ));
       }
+      if (Array.isArray(ctl.fissionDirection) && ctl.fissionDirection.length) {
+        const dirLabels = {
+          seasons: "四季/时辰变换",
+          angles: "景别/视角变换",
+          scenes: "同系新场景延展",
+          moods: "光影/情绪变体",
+          ecommerce: "电商多场景卖点",
+          custom: "自定义方向",
+        };
+        qRows.push(makePillRow("裂变方向", ctl.fissionDirection.map((id) => ({
+          value: id,
+          label: dirLabels[id] || String(id),
+        })), String(cfg.fissionDirection || presetDef.defaults?.fissionDirection || "seasons"), (v) => rebuildWith({ fissionDirection: v })));
+      }
       if (ctl.topic) {
+        const topicLabel = presetDef.id === "image_fission" ? "裂变补充说明" : (presetDef.id === "wallpaper_suite" ? "单张壁纸主题" : "创作主题");
         quickTopicInput = el("input", {
           type: "text",
           class: "input pc-architect-qcfg-topic",
           value: cfg.topic || "",
           placeholder: presetDef.topicPlaceholder || "输入你想创作的主题…",
-          "aria-label": "创作主题",
+          "aria-label": topicLabel,
         });
         quickTopicInput.value = cfg.topic || "";
         quickTopicInput.addEventListener("input", () => {
@@ -1842,7 +1879,7 @@ export function createCanvasArchitectController({
           }
         });
         qRows.push(el("div", { class: "pc-architect-qcfg-row is-full" },
-          el("span", { class: "pc-architect-qcfg-label" }, "创作主题"),
+          el("span", { class: "pc-architect-qcfg-label" }, topicLabel),
           quickTopicInput
         ));
       }
@@ -1908,11 +1945,11 @@ export function createCanvasArchitectController({
         qRows.push(makePillRow("对比画风", ctl.styleCount.map((n) => ({ value: n, label: `${n} 款` })), Number(cfg.styleCount || 3), (v) => rebuildWith({ styleCount: v }), { min: 2, max: 8, unit: "款", title: "自由输入对比画风数量（2~8 款）" }));
       }
       if (Array.isArray(ctl.pageCount)) {
-        const unit = presetDef.id === "sticker_pack" ? "个" : (presetDef.id === "style_matrix" ? "题" : "页");
-        const lbl = presetDef.id === "xhs_batch" ? "每篇页数" : (presetDef.id === "style_matrix" ? "测试主题" : (presetDef.id === "sticker_pack" ? "表情数量" : "分镜页数"));
-        const maxPages = presetDef.id === "style_matrix" ? 10 : (presetDef.id === "xhs_batch" ? 20 : 24);
+        const unit = presetDef.id === "sticker_pack" ? "个" : (presetDef.id === "style_matrix" ? "题" : (presetDef.id === "image_fission" ? "张" : "页"));
+        const lbl = presetDef.id === "xhs_batch" ? "每篇页数" : (presetDef.id === "style_matrix" ? "测试主题" : (presetDef.id === "sticker_pack" ? "表情数量" : (presetDef.id === "image_fission" ? "裂变张数" : "分镜页数")));
+        const maxPages = presetDef.id === "style_matrix" ? 10 : (presetDef.id === "image_fission" ? 12 : (presetDef.id === "xhs_batch" ? 20 : 24));
         const curPages = Number(cfg.pageCount || presetDef.defaults.pageCount);
-        qRows.push(makePillRow(lbl, ctl.pageCount.map((n) => ({ value: n, label: `${n} ${unit}` })), curPages, (v) => rebuildWith({ pageCount: v }), { min: 1, max: maxPages, unit, title: `自由输入${lbl}（1~${maxPages} ${unit}）` }));
+        qRows.push(makePillRow(lbl, ctl.pageCount.map((n) => ({ value: n, label: `${n} ${unit}` })), curPages, (v) => rebuildWith({ pageCount: v }), { min: presetDef.id === "image_fission" ? 2 : 1, max: maxPages, unit, title: `自由输入${lbl}（${presetDef.id === "image_fission" ? 2 : 1}~${maxPages} ${unit}）` }));
       }
       if (Array.isArray(ctl.packPreset) && ctl.packPreset.length) {
         const packLabels = {
@@ -1938,6 +1975,12 @@ export function createCanvasArchitectController({
       }
       if (Array.isArray(ctl.ratio) && ctl.ratio.length > 1) {
         qRows.push(makePillRow("画面比例", ctl.ratio, String(cfg.ratio || presetDef.defaults.ratio), (v) => rebuildWith({ ratio: v })));
+      }
+      if (ctl.includeWallpaperChain) {
+        qRows.push(makePillRow("衔接下游", [
+          { value: false, label: "单独图片裂变" },
+          { value: true, label: "🔗 衔接壁纸五件套" },
+        ], Boolean(cfg.includeWallpaperChain), (v) => rebuildWith({ includeWallpaperChain: v })));
       }
       if (ctl.includeCopy) {
         qRows.push(makePillRow("同步配文", [
@@ -1991,10 +2034,10 @@ export function createCanvasArchitectController({
                 void fillAndMaterializePreset(proposal, quickTopicInput);
               },
             }, presetFillBusy
-              ? (isEcommercePreset ? "⏳ AI 正在填充电商分镜…" : (presetDef.id === "wallpaper_suite" ? "⏳ AI 正在填充五端壁纸主题…" : "⏳ AI 正在填充人设与分镜…"))
+              ? (isEcommercePreset ? "⏳ AI 正在填充电商分镜…" : (presetDef.id === "wallpaper_suite" ? "⏳ AI 正在润色主图壁纸主题…" : (presetDef.id === "image_fission" ? "⏳ AI 正在规划裂变分镜…" : "⏳ AI 正在填充人设与分镜…")))
               : (proposal._slotFilled && !proposal._slotDirty
                   ? "✨ 确认创建节点与工作流"
-                  : (isEcommercePreset ? "✨ AI 填充电商分镜并创建" : (presetDef.id === "wallpaper_suite" ? "✨ AI 填充壁纸主题并创建" : "✨ AI 填充人设与分镜并创建")))),
+                  : (isEcommercePreset ? "✨ AI 填充电商分镜并创建" : (presetDef.id === "wallpaper_suite" ? "✨ AI 润色主图并创建五件套" : (presetDef.id === "image_fission" ? "✨ AI 生成裂变方案并创建" : "✨ AI 填充人设与分镜并创建"))))),
             el("button", {
               type: "button",
               class: "btn",

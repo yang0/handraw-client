@@ -14,7 +14,14 @@ import { createCanvasArchitectController } from "./canvas-architect.js";
 import { renderDeviceMockupNode, collectDeviceMockupOutputImages } from "./canvas-device-mockup.js";
 import { createDefaultCustomNodeSpec, renderCustomNode, openDesignCustomNodeModal, loadSavedCustomNodes } from "./canvas-custom-node.js";
 import { createAgentPanel } from "../agent-panel.js";
-import { ADVANCED_TEMPLATE_IDS, CANVAS_PRESETS, buildPresetProposal, savePresetHabits } from "./canvas-presets.js";
+import {
+  ADVANCED_TEMPLATE_IDS,
+  CANVAS_PRESETS,
+  buildImageFissionSubflow,
+  buildPresetProposal,
+  buildWallpaperAdapterSubflow,
+  savePresetHabits,
+} from "./canvas-presets.js";
 import { openCanvasDirectTableImportModal } from "./canvas-table-direct-import.js";
 import {
   SHEET_AUTO_THRESHOLD,
@@ -3176,6 +3183,24 @@ export async function renderCanvas(host, ctx, params = {}) {
         });
       },
     }, el("span", null, "✨ AI 设计新节点…"), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "自定义")));
+    dockAddMenu.appendChild(el("button", {
+      type: "button",
+      role: "menuitem",
+      onClick: (ev) => {
+        ev.stopPropagation();
+        closeAllPopovers();
+        appendSubWorkflowToCanvas("wallpaper_adapter");
+      },
+    }, el("span", null, "🔗 衔接：壁纸五件套"), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "同图5端")));
+    dockAddMenu.appendChild(el("button", {
+      type: "button",
+      role: "menuitem",
+      onClick: (ev) => {
+        ev.stopPropagation();
+        closeAllPopovers();
+        appendSubWorkflowToCanvas("image_fission");
+      },
+    }, el("span", null, "🔗 衔接：图片裂变"), el("small", { class: "muted", style: { fontSize: "10.5px" } }, "1图裂变")));
     dockAddMenu.appendChild(el("button", {
       type: "button",
       role: "menuitem",
@@ -9798,6 +9823,48 @@ export async function renderCanvas(host, ctx, params = {}) {
     state.lastSnapshot = JSON.stringify({ name: state.name, graph: state.graph });
     renderWorkspace();
     canvasArchitect.paint({ focusInput: true });
+  }
+
+  function appendSubWorkflowToCanvas(kind) {
+    if (state.onboardingActive) {
+      state.onboardingActive = false;
+      state.materializing = false;
+    }
+    const existing = state.graph.nodes || [];
+    const originX = existing.length
+      ? Math.round(existing.reduce((mx, n) => Math.max(mx, (n.x || 0) + (n.type === "parameters" ? 420 : 380)), 40))
+      : 40;
+    const originY = 56;
+    const prefix = uid(kind === "image_fission" ? "fs" : "wp");
+    const primaryStyle = state.fallbackStyle || randomFreeStyleCode(catalog?.styles) || "FA-002";
+    const sub = kind === "image_fission"
+      ? buildImageFissionSubflow({ fissionDirection: "seasons", pageCount: 4, ratio: "16:9", finalResolution: "2k", primaryStyle, originX, originY, idPrefix: prefix })
+      : buildWallpaperAdapterSubflow({ packPreset: "classic", finalResolution: "2k", primaryStyle, originX, originY, idPrefix: prefix });
+
+    // Auto-wire from the rightmost output node on the current canvas (if any) into the sub-workflow's entry reference node
+    const latestOutput = [...existing]
+      .filter((n) => n.type === "output")
+      .sort((a, b) => (b.x || 0) - (a.x || 0))[0] || null;
+
+    state.graph.nodes.push(...sub.nodes);
+    state.graph.edges.push(...sub.edges);
+    if (latestOutput && sub.entryNodeId) {
+      state.graph.edges.push({
+        id: uid("e_chain"),
+        from: latestOutput.id,
+        to: sub.entryNodeId,
+      });
+    }
+    recordEdit(true);
+    if (kind === "image_fission") {
+      toast(latestOutput
+        ? "🔗 已在右侧衔接「图片裂变」4 节点！点击上游满意图「✓ 设为定稿」后即可按自定方向批量裂变"
+        : "🧬 已添加「图片裂变」4 节点！上传 1 张源图并指定裂变方向即可批量裂变");
+    } else {
+      toast(latestOutput
+        ? "🔗 已在右侧衔接「壁纸五件套同图适配」4 节点！点击上游满意图「✓ 设为定稿」即可无缝出五端尺寸"
+        : "🖼️ 已添加「壁纸五件套同图适配」4 节点！上传 1 张定稿壁纸即可一键适配五端尺寸与样机");
+    }
   }
 
   function addNodeOfType(type, parameter = "", customPos = null, opts = {}) {

@@ -74,6 +74,7 @@ var (
 		"xhs_batch":       true,
 		"novel_promo":     true,
 		"wallpaper_suite": true,
+		"image_fission":   true,
 	}
 	safeFillLayouts = []string{
 		"SC-001", "IG-007", "SC-010", "IG-003", "SC-020", "SC-007",
@@ -125,6 +126,23 @@ func isWallpaperSuitePrompt(s string) bool {
 	return deviceHits >= 2
 }
 
+func isImageFissionPrompt(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return false
+	}
+	fissionKeywords := []string{
+		"图片裂变", "一图裂变", "单图裂变", "裂变出图", "裂变工作流", "裂变多张", "图生裂变",
+		"同主题裂变", "同风格裂变", "衍生裂变", "fission",
+	}
+	for _, kw := range fissionKeywords {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return strings.Contains(s, "裂变") && (strings.Contains(s, "图") || strings.Contains(s, "壁纸") || strings.Contains(s, "海报") || strings.Contains(s, "场景"))
+}
+
 func isComicOrStoryText(s string) bool {
 	for _, kw := range comicOrStoryKeywords {
 		if strings.Contains(s, kw) {
@@ -158,14 +176,15 @@ func clampCanvasSlotFillReq(req *canvasSlotFillRequest) {
 	} else if req.PageCount > 24 {
 		req.PageCount = 24
 	}
-	if req.PresetID == "single_poster" {
-		req.PageCount = 1
-	} else if req.PresetID == "wallpaper_suite" {
+	if req.PresetID == "single_poster" || req.PresetID == "wallpaper_suite" {
 		req.CharacterCount = 0
-		if req.PageCount <= 1 {
-			req.PageCount = 5
-		} else if req.PageCount > 8 {
-			req.PageCount = 8
+		req.PageCount = 1
+	} else if req.PresetID == "image_fission" {
+		req.CharacterCount = 0
+		if req.PageCount < 2 {
+			req.PageCount = 4
+		} else if req.PageCount > 12 {
+			req.PageCount = 12
 		}
 	} else if req.PresetID == "xhs_batch" && req.PageCount > 20 {
 		req.PageCount = 20
@@ -174,7 +193,7 @@ func clampCanvasSlotFillReq(req *canvasSlotFillRequest) {
 	}
 	req.Ratio = strings.TrimSpace(req.Ratio)
 	if req.Ratio == "" {
-		if req.PresetID == "wallpaper_suite" {
+		if req.PresetID == "wallpaper_suite" || req.PresetID == "image_fission" {
 			req.Ratio = "16:9"
 		} else {
 			req.Ratio = "3:4"
@@ -242,17 +261,27 @@ func buildFallbackSlotFill(req canvasSlotFillRequest) canvasSlotFillResult {
 	}
 	if req.PresetID == "wallpaper_suite" {
 		req.CharacterCount = 0
-		deviceFramings := []string{
-			"16:9 台式宽屏桌面壁纸，横屏全景舒展延展构图，左右平衡大气，纯净无设备边框与文字",
-			"3:2 笔记本桌面壁纸，均衡视野构图，底部预留清爽 Dock 呼吸空间，纯净无设备边框与文字",
-			"4:3 平板 Pad 壁纸，核心主体稳定居中偏下，适配横竖分屏视野，纯净无设备边框与文字",
-			"9:16 手机锁屏壁纸，顶部 22% 留出干净天空或纯背景供时钟显示，主体位于中下部，纯净无文字",
-			"4:5 智能手表表盘壁纸，极简微距居中聚焦核心视觉元素，边缘干净低干扰，纯净无文字",
+		res.Pages = append(res.Pages, canvasSlotPage{
+			Topic:  fmt.Sprintf("%s，高清艺术壁纸单张主图，画面完整舒展，光影细腻层次丰富，严禁出现任何文字、水印、LOGO 或设备边框", cleanT),
+			Copy:   "",
+			Layout: "",
+		})
+		return res
+	}
+	if req.PresetID == "image_fission" {
+		req.CharacterCount = 0
+		fissionAngles := []string{
+			"清晨柔和逆光下的开阔远景版本，薄雾与晨露点亮主体氛围，保持源图画风与配色基因",
+			"午后温暖晴空下的中景叙事版本，新增细腻环境互动与丰富前景层次，保持源图画风与主题",
+			"黄金落日余晖中的戏剧光影版本，长影与暖橘色调增强故事张力，保持源图画风与主题",
+			"静谧蓝调黄昏与微光点缀的夜景版本，灯火或星光柔和衬托主体，保持源图画风与主题",
+			"微距细节特写视角版本，聚焦核心物件材质与生动局部瞬间，保持源图画风与主题",
+			"高空微俯拍全景视角版本，展现更宏大的空间秩序与环境延展，保持源图画风与主题",
 		}
 		for i := 0; i < req.PageCount; i++ {
-			framing := deviceFramings[i%len(deviceFramings)]
+			angle := fissionAngles[i%len(fissionAngles)]
 			res.Pages = append(res.Pages, canvasSlotPage{
-				Topic:  fmt.Sprintf("%s，%s", cleanT, framing),
+				Topic:  fmt.Sprintf("沿用源图画风与核心元素，围绕「%s」裂变新画面（变体 %d）：%s，纯净高质感画面无水印", cleanT, i+1, angle),
 				Copy:   "",
 				Layout: "",
 			})
@@ -488,7 +517,9 @@ func buildCanvasSlotFillPrompt(req canvasSlotFillRequest) string {
 	case "style_matrix":
 		modeHint = fmt.Sprintf("pages 请严格输出 %d 个适合横评不同手绘画风的画面主题（每条 topic 必须完全自包含：写清具体是谁、时间地点、可见动作神态与关键物件，40~80字，禁止裸代词「她/他/两人/主角」；copy 与 layout 留空）。", req.PageCount)
 	case "wallpaper_suite":
-		modeHint = fmt.Sprintf("这是【五端壁纸全套】纯画面壁纸任务，pages 请严格输出 %d 条适配不同设备屏幕比例的纯画面延展提示词（依次对应：16:9 台式宽屏全景延展、3:2 笔记本底部留 Dock 呼吸空间、4:3 平板居中均衡、9:16 手机顶部 22%% 干净留白给锁屏时钟、4:5 手表极简居中聚焦核心元素）。每条 topic 均保持同一核心画风、主色调与主题元素，强调纯画面禁止出现设备边框、文字或水印；copy 与 layout 均留空字符串 \"\"。", req.PageCount)
+		modeHint = "这是【壁纸五件套】单张主图试样任务：pages 请严格只输出 1 条精修后的单张高清艺术壁纸主图画面描述（40~80字，写清核心景物、时间光影、色彩氛围与舒展构图，纯净无文字、无水印、无设备边框）；下游 5 个设备尺寸会直接基于定稿后的同一张主图做边缘无缝外扩适配，绝不更换主题。copy 与 layout 留空字符串 \"\"。"
+	case "image_fission":
+		modeHint = fmt.Sprintf("这是【图片裂变】任务：用户会输入 1 张源图，按指定裂变方向「%s」，请严格输出 %d 条彼此画面内容明确不同、但严格保持源图画风/主色调/核心主题基因的衍生裂变画面提示词（每条 topic 45~90 字，具体写清各自不同的时间/季节/视角/新场景/光影与可见细节，绝不雷同）；copy 与 layout 均留空字符串 \"\"。", strings.TrimSpace(req.Topic), req.PageCount)
 	case "ecommerce_batch":
 		seq := make([]string, 0, req.PageCount)
 		for i := 0; i < req.PageCount; i++ {
@@ -599,8 +630,27 @@ func (s *Server) canvasArchitectFill(w http.ResponseWriter, r *http.Request) (an
 // classification so standard user requests route to deterministic preset
 // skeletons instead of asking weak LLMs to invent raw node/edge JSON (#644).
 func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, modelRef string) (*canvasIntentRoute, bool) {
-	// Deterministic fast-path for 5-device wallpaper suite requests (#996) so weak/offline
-	// models always route cleanly to the 6-node wallpaper_suite blueprint.
+	if isImageFissionPrompt(userPrompt) && !isWallpaperSuitePrompt(userPrompt) {
+		topic := extractCleanTitle(userPrompt, 28)
+		if topic == "" {
+			topic = strings.TrimSpace(userPrompt)
+		}
+		includeCopy := strings.Contains(userPrompt, "小红书") || strings.Contains(userPrompt, "文案") || strings.Contains(userPrompt, "笔记")
+		return &canvasIntentRoute{
+			PresetID:       "image_fission",
+			Topic:          topic,
+			CharacterCount: 0,
+			PageCount:      4,
+			PortraitView:   "three_view",
+			Ratio:          "16:9",
+			IncludeCopy:    includeCopy,
+			Platform:       "xiaohongshu",
+			StyleCount:     1,
+		}, true
+	}
+
+	// Deterministic fast-path for 5-device wallpaper suite requests (#996/#997) so weak/offline
+	// models always route cleanly to the 6-node same-image wallpaper_suite blueprint.
 	if isWallpaperSuitePrompt(userPrompt) {
 		topic := extractCleanTitle(userPrompt, 24)
 		if topic == "" {
@@ -611,7 +661,7 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 			PresetID:       "wallpaper_suite",
 			Topic:          topic,
 			CharacterCount: 0,
-			PageCount:      5,
+			PageCount:      1,
 			PortraitView:   "three_view",
 			Ratio:          "16:9",
 			IncludeCopy:    includeCopy,
@@ -622,7 +672,7 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 
 	sys := `你是画布工作流意图路由器。根据用户输入，严格只输出一个 JSON 对象：
 {
-  "presetId": "single_poster | single_post | role_series | sticker_pack | style_matrix | ecommerce_batch | wallpaper_suite | xhs_batch | novel_promo | custom",
+  "presetId": "single_poster | single_post | role_series | sticker_pack | style_matrix | ecommerce_batch | wallpaper_suite | image_fission | xhs_batch | novel_promo | custom",
   "topic": "提炼后的核心主题（若用户完全没给主题则留空）",
   "characterCount": 0,
   "pageCount": 6,
@@ -639,7 +689,8 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 - sticker_pack：角色表情包一套（ratio="1:1"，pageCount 6/8/12）。
 - style_matrix：对比/横评多种画风（styleCount 2~4）。
 - ecommerce_batch：批量做电商图/商品主图/详情页卖点图/套图（固定产品参考图 + 按顺序 EC-* 电商图型，characterCount=0，ratio 默认 "3:4" 或 "1:1"）。
-- wallpaper_suite：多设备壁纸五件套/全套壁纸/台式+笔记本+平板+手机+手表多端壁纸打包（characterCount=0，pageCount=5，ratio="16:9"）。
+- wallpaper_suite：多设备壁纸五件套/全套壁纸/同一张壁纸适配 PC+笔记本+平板+手机+手表五端尺寸打包（characterCount=0，pageCount=1，ratio="16:9"）。
+- image_fission：图片裂变/单图裂变多张同主题不同画面/按四季、视角、场景或自定义方向裂变出多张衍生图（characterCount=0，pageCount 4~8，ratio 默认 "16:9"）。
 - xhs_batch：批量做多篇/运营账号矩阵。
 - novel_promo：小说推文/漫剧/动态漫视频。
 - custom：需要复杂自定义多分支、特殊 combine 融合或包含自定义 AI 处理节点时。`
@@ -675,7 +726,7 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 	}
 	if route.Ratio == "" {
 		switch route.PresetID {
-		case "single_poster", "wallpaper_suite":
+		case "single_poster", "wallpaper_suite", "image_fission":
 			route.Ratio = "16:9"
 		case "sticker_pack":
 			route.Ratio = "1:1"
@@ -685,8 +736,11 @@ func (s *Server) classifyCanvasArchitectIntent(ctx context.Context, userPrompt, 
 	}
 	if route.PresetID == "wallpaper_suite" {
 		route.CharacterCount = 0
-		if route.PageCount <= 1 || route.PageCount > 8 {
-			route.PageCount = 5
+		route.PageCount = 1
+	} else if route.PresetID == "image_fission" {
+		route.CharacterCount = 0
+		if route.PageCount < 2 || route.PageCount > 12 {
+			route.PageCount = 4
 		}
 	}
 	if route.Platform == "" {

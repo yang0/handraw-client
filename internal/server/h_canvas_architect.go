@@ -124,7 +124,9 @@ func (s *Server) canvasArchitect(w http.ResponseWriter, r *http.Request) (any, e
 			if route.PresetID == "novel_promo" {
 				reply = "已为你匹配「小说漫画推文工坊」蓝图！可在下方选择/导入小说，或切换精简 3 节点模式后直接创建。"
 			} else if route.PresetID == "wallpaper_suite" {
-				reply = "已为你匹配「五端壁纸全套」6 节点蓝图（1K 试样 → 定稿锁定 → 五端高清出图 → 多设备样机首图与精准像素打包）！可在下方选择套装方案与分辨率后直接创建。"
+				reply = "已为你匹配「壁纸五件套」6 节点蓝图（1K 试样定稿 1 张 → 同图无缝延展五端不同尺寸 → 多设备样机首图与精准像素打包，绝不换主题）！可在下方选择套装方案与分辨率后直接创建。"
+			} else if route.PresetID == "image_fission" {
+				reply = "已为你匹配「图片裂变」4 节点蓝图（输入 1 张源图 → 裂变方向规划器 → 裂变参数 → 批量裂变出多张同主题新图）！可自定裂变方向，也能一键衔接壁纸五件套。"
 			}
 			return map[string]any{
 				"status": "ready",

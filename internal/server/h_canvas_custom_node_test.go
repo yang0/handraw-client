@@ -618,11 +618,11 @@ func TestCanvasArchitectWallpaperSuiteClassificationAndFill(t *testing.T) {
 		t.Fatalf("expected deterministic wallpaper_suite preset route, got %+v", routeResp)
 	}
 	cfg, _ := rp["config"].(map[string]any)
-	if asIntCount(cfg["pageCount"], 0) != 5 || asIntCount(cfg["characterCount"], -1) != 0 || asString(cfg["ratio"]) != "16:9" {
-		t.Fatalf("unexpected wallpaper_suite config: %+v", cfg)
+	if asIntCount(cfg["pageCount"], 0) != 1 || asIntCount(cfg["characterCount"], -1) != 0 || asString(cfg["ratio"]) != "16:9" {
+		t.Fatalf("unexpected wallpaper_suite config (must keep pageCount=1 for same-image master draft): %+v", cfg)
 	}
 
-	// 2. Direct /api/canvas/architect/fill for wallpaper_suite
+	// 2. Direct /api/canvas/architect/fill for wallpaper_suite (must return strictly 1 master draft, never 5 separate themes!)
 	rrFill := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect/fill", map[string]any{
 		"presetId": "wallpaper_suite",
 		"topic":    "极简北欧雪山晨雾湖面",
@@ -635,16 +635,42 @@ func TestCanvasArchitectWallpaperSuiteClassificationAndFill(t *testing.T) {
 		Fill canvasSlotFillResult `json:"fill"`
 	}
 	_ = json.Unmarshal(rrFill.Body.Bytes(), &fillResp)
-	if !fillResp.OK || len(fillResp.Fill.Pages) != 5 || len(fillResp.Fill.Characters) != 0 {
-		t.Fatalf("expected 5 pages and 0 characters for wallpaper_suite fill, got %+v", fillResp)
+	if !fillResp.OK || len(fillResp.Fill.Pages) != 1 || len(fillResp.Fill.Characters) != 0 {
+		t.Fatalf("expected strictly 1 master draft page and 0 characters for wallpaper_suite fill, got %+v", fillResp)
 	}
-	for i, pg := range fillResp.Fill.Pages {
-		if pg.Layout != "" {
-			t.Fatalf("expected empty layout for pure-image wallpaper page[%d], got %q", i, pg.Layout)
-		}
-		if !strings.Contains(pg.Topic, "雪山") {
-			t.Fatalf("expected wallpaper topic to contain theme on page[%d], got %q", i, pg.Topic)
-		}
+	if fillResp.Fill.Pages[0].Layout != "" || !strings.Contains(fillResp.Fill.Pages[0].Topic, "雪山") {
+		t.Fatalf("unexpected wallpaper_suite single draft page: %+v", fillResp.Fill.Pages[0])
+	}
+
+	// 3. Deterministic routing + 4-page slot fill for separate image_fission workflow (#997)
+	rrFissionRoute := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect", map[string]any{
+		"usePresetRouter": true,
+		"messages":        []map[string]any{{"role": "user", "content": "帮我做图片裂变，把这张橘猫裂变成四季不同场景"}},
+	})
+	if rrFissionRoute.Code != http.StatusOK {
+		t.Fatalf("fission route status=%d body=%s", rrFissionRoute.Code, rrFissionRoute.Body.String())
+	}
+	var fissionRouteResp map[string]any
+	_ = json.Unmarshal(rrFissionRoute.Body.Bytes(), &fissionRouteResp)
+	frp, _ := fissionRouteResp["routedPreset"].(map[string]any)
+	if fissionRouteResp["source"] != "preset_router" || frp == nil || asString(frp["presetId"]) != "image_fission" {
+		t.Fatalf("expected deterministic image_fission preset route, got %+v", fissionRouteResp)
+	}
+	rrFissionFill := doReq(t, h, srv.Token, http.MethodPost, "/api/canvas/architect/fill", map[string]any{
+		"presetId":  "image_fission",
+		"topic":     "四季光影裂变",
+		"pageCount": 4,
+	})
+	if rrFissionFill.Code != http.StatusOK {
+		t.Fatalf("fission fill status=%d body=%s", rrFissionFill.Code, rrFissionFill.Body.String())
+	}
+	var fissionFillResp struct {
+		OK   bool                 `json:"ok"`
+		Fill canvasSlotFillResult `json:"fill"`
+	}
+	_ = json.Unmarshal(rrFissionFill.Body.Bytes(), &fissionFillResp)
+	if !fissionFillResp.OK || len(fissionFillResp.Fill.Pages) != 4 || len(fissionFillResp.Fill.Characters) != 0 {
+		t.Fatalf("expected 4 derivative pages and 0 characters for image_fission fill, got %+v", fissionFillResp)
 	}
 
 	// 3. Offline local architect fallback (usePresetRouter=false) also yields 6-node wallpaper suite with device_mockup
