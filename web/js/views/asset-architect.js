@@ -13,8 +13,63 @@ export const ASSET_STARTER_CARDS = [
   { icon: "🐱", title: "萌宠/Q版表情包", desc: "高辨识度单主角 + 适合系列连载", prompt: "帮我设计一只圆滚滚的胖橘猫打工人 IP 主角，系着歪领带拿着咖啡杯，适合做 Q 版表情包和日常条漫" },
   { icon: "⚔️", title: "原创漫剧世界观", desc: "核心角色 + 关键信物 + 标志场景", prompt: "我想做一个架空古风悬疑漫剧，需要一位清冷聪慧的女主和一位表面散漫实则深沉的男主，配一件关键玉佩信物和一处雨夜客栈场景" },
   { icon: "👗", title: "给角色加新造型", desc: "保留五官骨相，派生换装/新画风", prompt: "给当前库里的主角增加一套冬季驼色大衣造型，再来一套 Q 版表情包造型" },
-  { icon: "🖼️", title: "丢一张图反推建档", desc: "直接拖图进来、从作品库挑图或 Ctrl+V 粘贴", action: "pick_image" },
+  { icon: "🖼️", title: "丢一张图反推建档", desc: "点左下角 + 选图、拖图或 Ctrl+V 粘贴", action: "pick_image" },
 ];
+
+function buildAppendStarterCards(targetKit) {
+  const kitName = String(targetKit?.name || "当前资产库").trim();
+  const firstChar = String(targetKit?.characters?.[0]?.name || "").trim();
+  const charRef = firstChar ? `里的「${firstChar}」` : "里的主角";
+  return [
+    {
+      icon: "👤",
+      title: "新增一位角色",
+      desc: "生成独立 16:9 三视图，融入当前世界观",
+      prompt: `请给「${kitName}」新增一位性格鲜明的新角色，保持与现有资产库统一的世界观与画风，生成完整的外貌与三视图定妆设定`,
+    },
+    {
+      icon: "👗",
+      title: "给角色加新造型",
+      desc: firstChar ? `为「${firstChar}」派生换装或主题造型` : "保留五官骨相，派生换装或新画风",
+      prompt: `给「${kitName}」${charRef}增加一套新场景换装造型，严格保留五官骨相与发色特征`,
+    },
+    {
+      icon: "🗡️",
+      title: "新增关键道具",
+      desc: "剧情核心信物或标志物件，1:1 精细设定",
+      prompt: `请给「${kitName}」设计一件在剧情中反复出现的关键道具，详细描述材质纹理、结构细节与使用状态`,
+    },
+    {
+      icon: "🏞️",
+      title: "新增故事场景",
+      desc: "16:9 无人空镜，保持光影与年代统一",
+      prompt: `请给「${kitName}」新增一处核心故事发生地的 16:9 无人空镜场景，明确空间构图、年代器物与光影氛围`,
+    },
+    {
+      icon: "🎭",
+      title: "新增配角 / 对手",
+      desc: "一次补齐 2 位互动角色与反差设定",
+      prompt: `请给「${kitName}」新增 2 位与主线互动的关键配角（每位独立建卡），在外貌、服饰与气质上形成鲜明区分`,
+    },
+    {
+      icon: "🖼️",
+      title: "丢一张图反推建档",
+      desc: "本地上传、作品挑图或 Ctrl+V 粘贴",
+      action: "pick_image",
+    },
+  ];
+}
+
+function extractKitItemThumb(item) {
+  if (!item || typeof item !== "object") return "";
+  return String(
+    item?.looks?.[0]?.refSpecs?.[0]?.path
+    || item?.refSpecs?.[0]?.path
+    || item?.imagePath
+    || item?.refImage
+    || ""
+  ).trim();
+}
 
 const CHAR_VIEW_OPTS = [
   { key: "three_view", label: "三视图 16:9", layout: "IP-002", ratio: "16:9", hint: "" },
@@ -792,6 +847,7 @@ export async function openAssetArchitect({
     if (textOverride === null) {
       inputTa.value = "";
       st.inputDraft = "";
+      autoResizeInput();
     }
     st.pendingImages = [];
     st.busy = true;
@@ -1177,21 +1233,36 @@ export async function openAssetArchitect({
   // Persistent composer elements so focus & typing are never lost across repaints.
   const chatScroll = el("div", { class: "aka-chat-scroll" });
   const scrollChatBottom = () => requestAnimationFrame(() => { chatScroll.scrollTop = chatScroll.scrollHeight; });
-  const pendingStrip = el("div", { class: "aka-pending-strip" });
+  const pendingStrip = el("div", { class: "make-image-composer-attachments hidden" });
+  const composerHint = el("span", { class: "aka-composer-hint muted" }, "支持拖图或 Ctrl+V 粘贴参考图");
   const inputTa = el("textarea", {
-    class: "aka-input",
+    class: "make-image-composer-subject",
     rows: "2",
+    "aria-label": "资产构建描述",
     placeholder: isAppend
-      ? `说说想给「${targetKit.name}」加什么，或直接拖图 / Ctrl+V 贴图…`
-      : "说说你想创建的 IP 或角色（如：新婚情侣日常漫画），或直接拖图 / Ctrl+V 贴图…",
+      ? `说说想给「${targetKit.name}」补充什么，点左下角 + 添加参考图或直接 Ctrl+V 贴图…`
+      : "说说你想创建的 IP 或角色（如：新婚情侣日常漫画），点左下角 + 添加参考图…",
   });
+  const supportsFieldSizing = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
+  function autoResizeInput() {
+    if (supportsFieldSizing) {
+      inputTa.style.height = "";
+      return;
+    }
+    inputTa.style.height = "auto";
+    const next = Math.min(160, Math.max(54, inputTa.scrollHeight));
+    inputTa.style.height = `${next}px`;
+  }
   inputTa.value = st.inputDraft || "";
+  autoResizeInput();
   inputTa.addEventListener("input", () => {
     st.inputDraft = inputTa.value;
+    autoResizeInput();
     saveArchitectSnapshot(st);
   });
   inputTa.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void sendMessage();
     }
@@ -1216,7 +1287,7 @@ export async function openAssetArchitect({
     }
     if (added > 0) {
       renderPendingStrip();
-      inputTa.focus();
+      inputTa.focus({ preventScroll: true });
       if (files.length > room) {
         toast(`已添加 ${added} 张参考图（单轮最多 4 张，已忽略多余图片）`);
       } else {
@@ -1225,24 +1296,23 @@ export async function openAssetArchitect({
     }
     return added;
   }
-  const fileIn = el("input", { type: "file", accept: "image/*", multiple: true, class: "hidden" });
-  fileIn.addEventListener("change", async () => {
-    const chosen = Array.from(fileIn.files || []);
-    fileIn.value = "";
-    if (chosen.length) await addPendingImageFiles(chosen);
-  });
-  function pickWorkImages() {
+  function pickReferenceImages() {
+    const inlineDataUrls = st.pendingImages.filter((r) => String(r || "").startsWith("data:"));
+    const pathRefs = st.pendingImages.filter((r) => r && !String(r).startsWith("data:"));
+    const maxPick = Math.max(1, 4 - inlineDataUrls.length);
+    if (inlineDataUrls.length >= 4) {
+      toast("单轮最多附带 4 张参考图，请先移除一张后再添加");
+      return;
+    }
     openReferencePickerModal({
       stacked: true,
-      initialTab: "works",
-      maxCount: Math.max(1, 4 - st.pendingImages.length),
-      requireSelection: true,
-      title: "从本软件作品库挑选参考图",
-      onConfirm: (refs) => {
-        for (const r of (refs || [])) {
-          if (st.pendingImages.length < 4) st.pendingImages.push(r);
-        }
+      currentRefs: pathRefs,
+      maxCount: maxPick,
+      title: "选择参考图",
+      onConfirm: (nextRefs) => {
+        st.pendingImages = [...inlineDataUrls, ...(nextRefs || [])].slice(0, 4);
         renderPendingStrip();
+        inputTa.focus({ preventScroll: true });
       },
     });
   }
@@ -1264,54 +1334,84 @@ export async function openAssetArchitect({
   function renderPendingStrip() {
     clear(pendingStrip);
     pendingStrip.classList.toggle("hidden", st.pendingImages.length === 0);
+    composerHint.textContent = st.pendingImages.length > 0
+      ? `已附 ${st.pendingImages.length}/4 张参考图`
+      : "支持拖图或 Ctrl+V 粘贴参考图";
     saveArchitectSnapshot(st);
     st.pendingImages.forEach((src, idx) => {
-      pendingStrip.appendChild(el("div", { class: "aka-pending-thumb" },
+      pendingStrip.appendChild(el("div", { class: "make-image-ref-thumb" },
         el("img", {
           src: src.startsWith("data:") ? src : localImg(src),
-          alt: "待发送参考图",
+          alt: `待发送参考图 ${idx + 1}`,
           title: "点击放大预览",
+          style: { cursor: "zoom-in" },
           onClick: () => openMediaLightbox({
             items: st.pendingImages.map((s, i) => ({ path: s, title: `待发送参考图 ${i + 1}` })),
             index: idx,
             title: "待发送参考图",
           }),
         }),
-        el("button", { type: "button", class: "aka-pending-rm", onClick: () => { st.pendingImages.splice(idx, 1); renderPendingStrip(); } }, "×")
+        el("button", {
+          type: "button",
+          "aria-label": `移除参考图 ${idx + 1}`,
+          title: "移除参考图",
+          onClick: () => { st.pendingImages.splice(idx, 1); renderPendingStrip(); },
+        }, "×")
       ));
     });
   }
-  const sendBtn = el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => void sendMessage() }, "发送");
+  const sendBtn = el("button", { type: "button", class: "btn btn-primary make-image-submit-btn", onClick: () => void sendMessage() }, "发送");
   const modelPickerWrap = el("div", { class: "aka-model-wrap row", style: { gap: "6px", alignItems: "center", flexWrap: "wrap" } });
   try {
-    const mp = createTextModelPicker(modRes, st.modelRef, "canvas", (v) => { st.modelRef = v; }, { allowEmpty: true });
+    const mp = createTextModelPicker(modRes, st.modelRef, "canvas", (v) => { st.modelRef = v; }, {
+      allowEmpty: true,
+      className: "hm-trigger-sm",
+      ariaLabel: "资产规划文字模型",
+    });
     if (mp?.el) {
-      modelPickerWrap.append(el("span", { class: "muted", style: { fontSize: "11px" } }, "文字"), mp.el);
+      modelPickerWrap.append(el("div", { class: "studio-model-pill is-plan", title: "对话构思与设定规划模型" },
+        el("span", { class: "studio-model-pill-tag" }, "文字"),
+        mp.el
+      ));
     }
   } catch {}
   try {
     if (typeof createMod?.buildGroupedModelSelect === "function") {
-      const imgSel = createMod.buildGroupedModelSelect(modRes, st.imageModelRef, { ariaLabel: "生图模型" });
+      const imgSel = createMod.buildGroupedModelSelect(modRes, st.imageModelRef, {
+        className: "studio-model-select",
+        ariaLabel: "生图模型",
+      });
       imgSel.addEventListener("change", () => {
         st.imageModelRef = imgSel.value;
         writeModelPref("asset_architect", "image", st.imageModelRef);
       });
-      modelPickerWrap.append(el("span", { class: "muted", style: { fontSize: "11px", marginLeft: "4px" } }, "生图"), imgSel);
+      modelPickerWrap.append(el("label", { class: "studio-model-pill is-image", title: "定妆图出图渲染模型" },
+        el("span", { class: "studio-model-pill-tag" }, "生图"),
+        imgSel
+      ));
     }
   } catch {}
 
-  const composer = el("div", { class: "aka-composer" },
+  const addRefBtn = el("button", {
+    type: "button",
+    class: "make-image-add-reference",
+    title: "选择本地图片、资产库、作品或粘贴参考图（也支持直接 Ctrl/⌘ + V 粘贴）",
+    "aria-label": "添加参考图",
+    onClick: pickReferenceImages,
+  }, "+");
+
+  const composerCard = el("div", { class: "make-image-composer aka-composer-card" },
     pendingStrip,
     inputTa,
-    el("div", { class: "aka-composer-bar" },
-      el("div", { class: "row", style: { gap: "6px", alignItems: "center" } },
-        el("button", { type: "button", class: "btn btn-sm", title: "从本软件作品库挑图", onClick: pickWorkImages }, "🎨 作品图"),
-        el("button", { type: "button", class: "btn btn-sm", title: "从本地电脑上传图片", onClick: () => fileIn.click() }, "📤 上传"),
-        fileIn
+    el("div", { class: "make-image-composer-bottom" },
+      el("div", { class: "make-image-composer-tools" },
+        addRefBtn,
+        composerHint
       ),
-      sendBtn
+      el("div", { class: "make-image-composer-actions" }, sendBtn)
     )
   );
+  const composer = el("div", { class: "aka-composer-wrap" }, composerCard);
 
   const rightBody = el("div", { class: "aka-right-body" });
   const rightFoot = el("div", { class: "aka-right-foot" });
@@ -1319,23 +1419,24 @@ export async function openAssetArchitect({
   function renderChat() {
     clear(chatScroll);
     const hasDraft = Boolean(st.draft);
-    sendBtn.className = hasDraft ? "btn btn-sm" : "btn btn-primary btn-sm";
+    sendBtn.className = hasDraft ? "btn make-image-submit-btn" : "btn btn-primary make-image-submit-btn";
     sendBtn.disabled = st.busy || st.committing;
     sendBtn.textContent = st.busy ? (hasDraft ? "微调中…" : "思考中…") : (hasDraft ? "发送微调" : "发送");
 
     if (st.messages.length === 0) {
+      const starterCards = isAppend ? buildAppendStarterCards(targetKit) : ASSET_STARTER_CARDS;
       chatScroll.appendChild(el("div", { class: "aka-welcome" },
-        el("p", { style: { margin: "0 0 10px", fontSize: "13px", lineHeight: "1.6" } },
+        el("p", { class: "aka-welcome-lead" },
           isAppend
             ? `告诉我你想给「${targetKit.name}」补充什么（新角色、新造型、道具或场景），或直接点下方快捷入口：`
             : "告诉我你想做什么 IP 或资产，我会帮你设计角色外貌、场景、道具并推荐带封面的画风："
         ),
         el("div", { class: "aka-starter-grid" },
-          ...ASSET_STARTER_CARDS.map((card) => el("button", {
+          ...starterCards.map((card) => el("button", {
             type: "button",
             class: "aka-starter-card",
             onClick: () => {
-              if (card.action === "pick_image") { pickWorkImages(); return; }
+              if (card.action === "pick_image") { pickReferenceImages(); return; }
               void sendMessage(card.prompt);
             },
           },
@@ -1415,13 +1516,101 @@ export async function openAssetArchitect({
     clear(rightFoot);
 
     if (!st.draft) {
-      rightBody.appendChild(el("div", { class: "aka-right-empty" },
-        el("div", { style: { fontSize: "34px", marginBottom: "8px" } }, "🎨"),
-        el("h3", { style: { margin: "0 0 6px" } }, "实时资产蓝图将在这里生成"),
-        el("p", { class: "muted", style: { margin: 0, fontSize: "13px", maxWidth: "340px", lineHeight: "1.6" } },
-          "1. 在左侧说一句话、点模板卡，或直接拖入 / 粘贴参考图\n2. 在这里点选画风封面、勾选或轻点微调卡片\n3. 一键批量生成全部定妆图并入库"
-        )
+      const emptyWrap = el("div", { class: "aka-right-empty-wrap" });
+
+      if (isAppend && targetKit) {
+        const chars = Array.isArray(targetKit.characters) ? targetKit.characters : [];
+        const props = Array.isArray(targetKit.props) ? targetKit.props : [];
+        const scenes = Array.isArray(targetKit.scenes) ? targetKit.scenes : [];
+        const totalExisting = chars.length + props.length + scenes.length;
+        const previewItems = [
+          ...chars.map((it) => ({ kindLabel: "角色", icon: "👤", name: it.name || "未命名角色", thumb: extractKitItemThumb(it) })),
+          ...props.map((it) => ({ kindLabel: "道具", icon: "🗡️", name: it.name || "未命名道具", thumb: extractKitItemThumb(it) })),
+          ...scenes.map((it) => ({ kindLabel: "场景", icon: "🏞️", name: it.name || "未命名场景", thumb: extractKitItemThumb(it) })),
+        ].slice(0, 6);
+        const kitMetaLine = [targetKit.eraSpec, targetKit.summary].filter(Boolean).join(" · ");
+
+        emptyWrap.appendChild(el("div", { class: "aka-kit-overview" },
+          el("div", { class: "aka-kit-overview-head" },
+            el("div", { class: "aka-kit-overview-title-row" },
+              el("span", { class: "aka-kit-overview-badge" }, "当前目标库"),
+              el("strong", { class: "aka-kit-overview-name" }, targetKit.name || "未命名资产库")
+            ),
+            el("div", { class: "aka-kit-overview-stats" },
+              el("span", { class: "aka-stat-chip" }, `${chars.length} 角色`),
+              el("span", { class: "aka-stat-chip" }, `${props.length} 道具`),
+              el("span", { class: "aka-stat-chip" }, `${scenes.length} 场景`)
+            )
+          ),
+          kitMetaLine ? el("p", { class: "aka-kit-overview-meta muted" }, kitMetaLine) : null,
+          previewItems.length > 0
+            ? el("div", { class: "aka-kit-preview-grid" },
+                ...previewItems.map((it) => el("div", { class: "aka-kit-preview-item" },
+                  it.thumb
+                    ? el("img", { src: localImg(it.thumb), alt: it.name, class: "aka-kit-preview-thumb" })
+                    : el("div", { class: "aka-kit-preview-thumb is-placeholder" }, it.icon),
+                  el("div", { class: "aka-kit-preview-info" },
+                    el("span", { class: "aka-kit-preview-name" }, it.name),
+                    el("span", { class: "aka-kit-preview-kind muted" }, it.kindLabel)
+                  )
+                )),
+                totalExisting > previewItems.length
+                  ? el("div", { class: "aka-kit-preview-more muted" }, `还有 ${totalExisting - previewItems.length} 项已有设定`)
+                  : null
+              )
+            : el("p", { class: "aka-kit-overview-empty muted" }, "该资产库目前还没有角色、道具或场景设定，从左侧任一快捷入口即可开始补充。")
+        ));
+      }
+
+      const steps = isAppend
+        ? [
+            { num: "1", title: "说明要补充的设定", desc: "在左侧选快捷卡、输入需求，或点 + 挂载参考图" },
+            { num: "2", title: "预览并微调新增卡片", desc: "确认角色三视图、道具材质或场景空镜，随时增删" },
+            { num: "3", title: "批量生成并追加入库", desc: "自动沿用当前库画风，一键并行出图并归档" },
+          ]
+        : [
+            { num: "1", title: "一句话描述或传参考图", desc: "点左侧模板卡、输入设定，或点 + 挂载已有参考图" },
+            { num: "2", title: "挑选画风封面并微调蓝图", desc: "角色、道具、场景逐卡拆解，支持勾选与轻点改写" },
+            { num: "3", title: "一键批量生成全部定妆图", desc: "后台并行出图并自动建库，随时可进画布开始创作" },
+          ];
+
+      emptyWrap.appendChild(el("div", { class: "aka-right-empty" },
+        el("div", { class: "aka-empty-head" },
+          el("span", { class: "aka-empty-icon", "aria-hidden": "true" }, "🎨"),
+          el("div", { class: "aka-empty-title-wrap" },
+            el("h3", { class: "aka-empty-title" }, isAppend ? "新增资产蓝图将在这里生成" : "实时资产蓝图将在这里生成"),
+            el("p", { class: "aka-empty-sub muted" }, isAppend ? "生成的角色、道具或场景将直接追加到当前资产库，不会覆盖已有设定" : "一角一卡、画风统一，确认后再消耗算力批量出图")
+          )
+        ),
+        el("div", { class: "aka-empty-steps" },
+          ...steps.map((s) => el("div", { class: "aka-empty-step" },
+            el("span", { class: "aka-empty-step-num" }, s.num),
+            el("div", { class: "aka-empty-step-body" },
+              el("strong", null, s.title),
+              el("span", { class: "muted" }, s.desc)
+            )
+          ))
+        ),
+        !isAppend ? el("div", { class: "aka-empty-blueprint-preview", "aria-hidden": "true" },
+          el("div", { class: "aka-bp-ghost-card" },
+            el("span", { class: "aka-bp-ghost-tag" }, "👤 角色三视图 · 16:9"),
+            el("span", { class: "aka-bp-ghost-line" }),
+            el("span", { class: "aka-bp-ghost-line is-short" })
+          ),
+          el("div", { class: "aka-bp-ghost-card" },
+            el("span", { class: "aka-bp-ghost-tag" }, "🗡️ 核心道具 · 1:1"),
+            el("span", { class: "aka-bp-ghost-line" }),
+            el("span", { class: "aka-bp-ghost-line is-short" })
+          ),
+          el("div", { class: "aka-bp-ghost-card" },
+            el("span", { class: "aka-bp-ghost-tag" }, "🏞️ 无人空镜 · 16:9"),
+            el("span", { class: "aka-bp-ghost-line" }),
+            el("span", { class: "aka-bp-ghost-line is-short" })
+          )
+        ) : null
       ));
+
+      rightBody.appendChild(emptyWrap);
       return;
     }
 
@@ -1562,9 +1751,10 @@ export async function openAssetArchitect({
           clearArchitectSession(st);
           LIVE_SESSIONS.set(sessionKey, st);
           inputTa.value = "";
+          autoResizeInput();
           renderPendingStrip();
           paint();
-          inputTa.focus();
+          inputTa.focus({ preventScroll: true });
           inkFeedback("已清空当前工坊草稿", { tone: "ink" });
         },
       }, "清空重来"));
@@ -1739,12 +1929,13 @@ export async function openAssetArchitect({
       if (!alreadyFirst) {
         inputTa.value = seedPrompt;
         st.inputDraft = seedPrompt;
+        autoResizeInput();
       }
     }
     if (restored) {
       scrollChatBottom();
     }
-    setTimeout(() => inputTa.focus(), 60);
+    setTimeout(() => inputTa.focus({ preventScroll: true }), 60);
   }
 
   return {
