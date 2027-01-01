@@ -869,7 +869,7 @@ export function openCloudBillingHistoryModal({ siteBase = "https://handraw-style
       ? el("button", {
           type: "button",
           class: "btn btn-sm btn-primary",
-          title: "切到「🗂 历史数据档案」使用完整图文卡片流、低粉筛选与收藏功能",
+          title: "切到「🗂 历史数据档案」使用完整文章/图文卡片流、低粉筛选与收藏功能",
           onClick: () => {
             snapDlg?._closeSelf?.();
             closeBillingModal();
@@ -8599,7 +8599,7 @@ export function createCloudArchiveController({
         el("div", { class: "vr-rank-gate", style: { marginTop: "24px" } },
           el("strong", { class: "vr-rank-gate-title" }, "🗂 你的 180 天拉取记录档案库"),
           el("p", { class: "vr-rank-gate-desc muted" },
-            "点击左侧任意档案即可 0ms 浏览完整图文卡片、切换多期历史版本并对比「🆕 新上榜」增量，或点右上角随时更新至今日最新。"
+            "点击左侧任意档案即可 0ms 浏览完整文章/图文卡片、切换多期历史版本并对比「🆕 新上榜」增量，或点右上角随时更新至今日最新。"
           )
         )
       );

@@ -3283,6 +3283,62 @@ function resolveModelKind(prov, model) {
   return looksImageModelId(model?.id) ? "image" : "text";
 }
 
+function formatProviderTestFailureDetail(rawError, { isText = true, imageProtocol = "auto" } = {}) {
+  const raw = String(rawError ?? "").trim();
+  if (!raw) return "接口未返回具体失败原因";
+  if (/排查建议[：:]/.test(raw)) return raw;
+
+  const statusMatch = raw.match(/(?:鉴权失败|接口或模型不存在|请求过多或额度不足)[（(](\d{3})[)）]/)
+    || raw.match(/接口返回\s*(\d{3})\b/)
+    || raw.match(/\bHTTP(?:\/\d(?:\.\d)?)?\s*(\d{3})\b/i)
+    || raw.match(/\bstatus(?:\s+code)?\s*[:=]?\s*(\d{3})\b/i)
+    || raw.match(/^\s*[（(]?(\d{3})[)）]?\s*[：:]/);
+  const statusCode = statusMatch ? Number(statusMatch[1]) : 0;
+
+  const isAuth = statusCode === 401 || statusCode === 403;
+  const isQuota = statusCode === 429;
+  const isNotFound = statusCode === 404;
+  const isBadReq = statusCode === 400 || statusCode === 422;
+  const hasExplicitStatus = statusCode >= 400 && statusCode < 600;
+
+  const authHint = "检查 API Key 是否填写正确且未过期、账户余额是否充足，以及当前 Key 是否有该模型的访问权限。";
+  const quotaHint = "检查账户额度是否用尽，或适当降低并发频率（可在上方设置「顺序生图（一次 1 张）」防限流）后重试。";
+  const notFoundHint = isText
+    ? "检查接口地址末尾是否缺 /v1 或多写了 /chat/completions、模型 ID 是否拼写准确，以及该接口是否支持 OpenAI 对话协议。"
+    : (imageProtocol === "chat"
+        ? "检查接口地址末尾是否缺 /v1 或多写了 /chat/completions、模型 ID 是否拼写准确，以及该接口是否支持多模态 Chat 生图协议。"
+        : "检查接口地址末尾是否缺 /v1 或多写了 /images/generations、模型 ID 是否拼写准确，以及该接口是否支持 OpenAI 生图协议。");
+  const badReqHint = isText
+    ? "请检查模型 ID 与请求参数是否受当前接口支持，或确认该模型是否为纯对话模型。"
+    : "若为生图模型，请检查尺寸、返回格式等请求参数，或确认是否将纯文字模型误选为了生图模型（可尝试切换上方「生图传输协议」）。";
+  const parseHint = "接口地址可能指向了网页或非 OpenAI 兼容格式，请核对 Base URL 是否指向 API 根路径（通常以 /v1 结尾）。";
+  const networkHint = "检查本地服务或中转网关是否已启动、端口与代理配置是否正确，以及当前网络是否可达该接口地址。";
+
+  let hint = "";
+  if (isAuth) {
+    hint = authHint;
+  } else if (isQuota) {
+    hint = quotaHint;
+  } else if (isNotFound) {
+    hint = notFoundHint;
+  } else if (isBadReq) {
+    hint = badReqHint;
+  } else if (/<!doctype|<html|invalid[_ ]character\s*'<'|unexpected[_ ]token|invalid[_ ]json|syntaxerror|返回无法解析/i.test(raw)) {
+    hint = parseHint;
+  } else if (!hasExplicitStatus && /\b(?:401|403)\b|invalid[_ ]api[_ ]key|incorrect[_ ]api[_ ]key|unauthorized|forbidden|authentication/i.test(raw)) {
+    hint = authHint;
+  } else if (!hasExplicitStatus && /\b429\b|quota|rate[_ ]?limit|too[_ ]many[_ ]requests|resource[_ ]exhausted/i.test(raw)) {
+    hint = quotaHint;
+  } else if (!hasExplicitStatus && /\b404\b|not[_ ]?found|no[_ ]such[_ ]route|unknown[_ ]endpoint|does[_ ]not[_ ]exist/i.test(raw)) {
+    hint = notFoundHint;
+  } else if (!hasExplicitStatus && /\b(?:400|422)\b|bad[_ ]request|unprocessable/i.test(raw)) {
+    hint = badReqHint;
+  } else if (/timeout|timed[_ ]?out|deadline[_ ]exceeded|failed[_ ]to[_ ]fetch|\bfetch\b|network|connection|econnrefused|econnreset|enotfound|dial[_ ]tcp|\beof\b/i.test(raw)) {
+    hint = networkHint;
+  }
+  return hint ? `${raw}\n\n排查建议：${hint}` : raw;
+}
+
 function openProviderModal(existing, onSaved) {
   const isNew = !existing;
   const prov = existing ? cloneData(existing) : { id: "", name: "", kind: "openai", purpose: "all", baseUrl: "", imageProtocol: "auto", maxConcurrency: 0, enabled: true, models: [] };
@@ -3484,7 +3540,10 @@ function openProviderModal(existing, onSaved) {
       const latency = Number.isFinite(result.latencyMs) ? result.latencyMs : performance.now() - test.startedAt;
       if (!test.ok) {
         test.message = `${mode}测试失败 · 用时 ${elapsedLabel(latency)}`;
-        test.detail = result.error || "接口未返回具体失败原因";
+        test.detail = formatProviderTestFailureDetail(result.error || "接口未返回具体失败原因", {
+          isText,
+          imageProtocol: prov.imageProtocol,
+        });
       } else if (isText && typeof result.visionDetected === "boolean") {
         let capabilityChanged = false;
         if (result.visionDetected && !model.canVision) {
@@ -3521,7 +3580,10 @@ function openProviderModal(existing, onSaved) {
     } catch (error) {
       test.ok = false;
       test.message = `${mode}测试失败 · 用时 ${elapsedLabel(performance.now() - test.startedAt)}`;
-      test.detail = error.message || "请求失败，请重试";
+      test.detail = formatProviderTestFailureDetail(error?.message || "请求失败，请重试", {
+        isText,
+        imageProtocol: prov.imageProtocol,
+      });
     } finally {
       test.running = false;
       stopTestClock();

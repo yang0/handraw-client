@@ -4138,7 +4138,16 @@ export async function renderCreate(root, ctx, params = {}) {
         "左侧直接挑选画风、图型或主题色，或在下方输入想法让 AI 自动搭配；支持单张出图与多图分镜。"
       ),
       el("div", { class: "row", style: { justifyContent: "center", gap: "8px", flexWrap: "wrap" } },
-        el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(1)}`)
+        el("span", { class: "badge" }, `${state.mode ? `${MODE_LABELS[state.mode] || state.mode} · ` : ""}${state.ratio} · ${state.resolution.toUpperCase()} · ${formatBatchCostLabel(1)}`),
+        el("button", {
+          type: "button",
+          class: "btn btn-sm",
+          title: "已有 Excel 或 CSV 表格数据？前往自由画布导入表格即可批量出图",
+          onClick: (e) => {
+            e.preventDefault();
+            ctx.go("canvas");
+          },
+        }, "表格批量出图（Excel/CSV）→ 去画布")
       ),
       exampleWrap
     ));
