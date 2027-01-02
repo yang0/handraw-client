@@ -37,7 +37,7 @@
 
   <section class="card wxka-card">
     <div class="row-between">
-      <span class="label">公众号登录保活（三天不掉）</span>
+      <span class="label">公众号登录保活（支持手动续期）</span>
       <span id="wxkaBadge" class="badge is-muted">待检测</span>
     </div>
     <div class="wxka-controls">
@@ -49,10 +49,11 @@
         <input id="wxkaAutoRenewIn" type="checkbox" checked />
         <span>每日自动续期</span>
       </label>
-      <button id="wxkaTriggerBtn" class="btn-link" type="button">立即保活</button>
+      <button id="wxkaTriggerBtn" class="btn-link" type="button">立即续期</button>
     </div>
     <div id="wxkaMeta" class="hint wxka-meta">正在读取保活状态…</div>
     <div id="wxkaMsg" class="hint wxka-msg"></div>
+    <div class="hint wxka-note">预计最长 72h，关闭浏览器或无免扫码权限时会提前失效</div>
   </section>
 
   <section class="card">

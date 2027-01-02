@@ -47,8 +47,12 @@ test("shouldAttemptDailyRenew honors enabled, autoRenew, switchPermit, calendar 
     false
   );
   assert.equal(
-    shouldAttemptDailyRenew({ enabled: true, autoRenew: false, switchPermit: null, lastRenewedDate: "" }, now, true),
+    shouldAttemptDailyRenew({ enabled: true, autoRenew: false, switchPermit: null, lastRenewedDate: "" }, now, false),
     false
+  );
+  assert.equal(
+    shouldAttemptDailyRenew({ enabled: true, autoRenew: false, switchPermit: null, lastRenewedDate: "" }, now, true),
+    true
   );
   assert.equal(
     shouldAttemptDailyRenew({ enabled: true, autoRenew: true, switchPermit: false, lastRenewedDate: "" }, now, false),
@@ -56,7 +60,7 @@ test("shouldAttemptDailyRenew honors enabled, autoRenew, switchPermit, calendar 
   );
   assert.equal(
     shouldAttemptDailyRenew({ enabled: true, autoRenew: true, switchPermit: false, lastRenewedDate: "" }, now, true),
-    false
+    true
   );
   assert.equal(
     shouldAttemptDailyRenew({ enabled: true, autoRenew: true, switchPermit: true, lastRenewedDate: today }, now, false),

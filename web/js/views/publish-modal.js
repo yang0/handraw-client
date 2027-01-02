@@ -251,19 +251,168 @@ function formatClockTime(ms) {
     : formatMonthDayTime(ms);
 }
 
-export function formatWxKeepAliveValidity(estimatedExpireAt, nowMs = Date.now()) {
+export function formatWxKeepAliveValidity(estimatedExpireAt, nowMs = Date.now(), expireSource = "") {
   if (!estimatedExpireAt) return "";
   const expMs = Date.parse(String(estimatedExpireAt));
   if (!Number.isFinite(expMs)) return "";
   const diffMs = expMs - nowMs;
   if (diffMs <= 0) return "登录态可能已过期，建议重新扫码";
   const timeStr = formatMonthDayTime(expMs);
+  const sourceLabel = expireSource === "cookie"
+    ? " · 实际Cookie到期"
+    : (expireSource === "estimate" ? " · 按72h估算" : "");
   if (diffMs < 3600000) {
     const mins = Math.max(1, Math.round(diffMs / 60000));
-    return `预计有效至 ${timeStr}（约 ${mins} 分钟）`;
+    return `剩余约 ${mins} 分钟（至 ${timeStr}${sourceLabel}）`;
   }
   const hrs = Math.max(1, Math.round(diffMs / 3600000));
-  return `预计有效至 ${timeStr}（约 ${hrs} 小时）`;
+  return `剩余约 ${hrs} 小时（至 ${timeStr}${sourceLabel}）`;
+}
+
+const WX_BAIT_KEYWORDS = [
+  "点赞", "关注", "转发", "评论区", "留言区",
+  "扣1", "扣 1", "领资料", "免费领取", "在看",
+  "求赞", "三连", "私信领",
+];
+
+// Exclude benign editorial phrases without JS RegExp lookbehinds (HP-009).
+const WX_BAIT_EXCLUSIONS = {
+  关注: ["值得关注", "重点关注", "备受关注", "引起关注", "引发关注", "密切关注", "持续关注"],
+  在看: ["正在看", "都在看", "在看书", "在看视频", "在看电视"],
+};
+
+function containsWxBaitKeyword(text, kw) {
+  const s = String(text || "");
+  if (!s) return false;
+  const skips = WX_BAIT_EXCLUSIONS[kw];
+  let idx = s.indexOf(kw);
+  while (idx !== -1) {
+    let excluded = false;
+    if (skips) {
+      for (const phrase of skips) {
+        const offset = phrase.indexOf(kw);
+        if (offset >= 0) {
+          const start = idx - offset;
+          if (start >= 0 && s.slice(start, start + phrase.length) === phrase) {
+            excluded = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!excluded) return true;
+    idx = s.indexOf(kw, idx + kw.length);
+  }
+  return false;
+}
+
+function stripTrailingClosers(text) {
+  return String(text || "").replace(/[\s"'”’」』】）)》\]]+$/g, "");
+}
+
+function endsWithQuestionMark(text) {
+  const s = stripTrailingClosers(text);
+  return s.endsWith("?") || s.endsWith("？");
+}
+
+function extractLastContentLine(text) {
+  const lines = String(text || "").split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (/^!\[[^\]]*\]\([^)]+\)$/.test(line)) continue;
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(line)) continue;
+    return line;
+  }
+  return "";
+}
+
+export function lintWeixinCompliance({ title = "", content = "", targets = [] } = {}) {
+  const list = Array.isArray(targets) ? targets : Array.from(targets || []);
+  const active = list.some((t) => t === "weixin" || t === "weixin_newspic");
+  if (!active) {
+    return {
+      active: false,
+      clean: true,
+      questionTitle: false,
+      questionEnding: false,
+      baitKeywords: [],
+      baitInTitle: false,
+      baitInClosing: false,
+      items: [],
+    };
+  }
+
+  const cleanTitle = String(title || "").trim();
+  const cleanBody = String(content || "").trim();
+  const lastLine = extractLastContentLine(cleanBody);
+  const questionTitle = Boolean(cleanTitle) && endsWithQuestionMark(cleanTitle);
+  const questionEnding = Boolean(lastLine) && endsWithQuestionMark(lastLine);
+
+  const closingBody = cleanBody.length > 200 ? cleanBody.slice(cleanBody.length - 200) : cleanBody;
+  const baitKeywords = [];
+  let baitInTitle = false;
+  let baitInClosing = false;
+  for (const kw of WX_BAIT_KEYWORDS) {
+    const inTitle = containsWxBaitKeyword(cleanTitle, kw);
+    const inBody = containsWxBaitKeyword(cleanBody, kw);
+    if (inTitle || inBody) {
+      baitKeywords.push(kw);
+      if (inTitle) baitInTitle = true;
+      if (containsWxBaitKeyword(closingBody, kw)) baitInClosing = true;
+    }
+  }
+
+  const items = [
+    {
+      level: "info",
+      code: "wx_ai_label",
+      message: "发布至公众号草稿后，建议在后台手动勾选「内容由 AI 生成」声明，符合平台规则与 GB 45438-2025。",
+    },
+  ];
+
+  if (questionTitle || questionEnding) {
+    const parts = [];
+    if (questionTitle) parts.push("标题");
+    if (questionEnding) parts.push("结尾");
+    items.push({
+      level: "warn",
+      code: "wx_question_tone",
+      message: `检测到${parts.join("和")}以问号结尾：近期多位创作者实测问句标题/结尾易触发隐形限流，建议改用陈述句。`,
+    });
+  }
+
+  if (baitKeywords.length > 0) {
+    const pos = [];
+    if (baitInTitle) pos.push("标题");
+    if (baitInClosing) pos.push("结尾 200 字内");
+    const posNote = pos.length > 0 ? `（出现在${pos.join("、")}）` : "";
+    items.push({
+      level: "warn",
+      code: "wx_bait_phrases",
+      message: `检测到常见诱导互动词：${baitKeywords.join("、")}${posNote}，建议按需精简以降低限流风险（不阻断发布）。`,
+    });
+  }
+
+  const clean = !questionTitle && !questionEnding && baitKeywords.length === 0;
+  if (clean) {
+    items.push({
+      level: "ok",
+      code: "wx_lint_clean",
+      message: "未检测到问句标题/结尾或常见诱导互动词",
+    });
+  }
+
+  return {
+    active: true,
+    clean,
+    questionTitle,
+    questionEnding,
+    baitKeywords,
+    baitInTitle,
+    baitInClosing,
+    items,
+  };
 }
 
 export function formatWxKeepAliveHeartbeat(lastHeartbeatAt, nowMs = Date.now()) {
@@ -326,8 +475,8 @@ export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
         : (wasEverConnected
             ? (compact ? "扩展已断开，请确认浏览器扩展正在运行" : PUB_PREVIOUSLY_CONNECTED_DISCONNECT_HINT)
             : (compact
-                ? "连接发布助手后可保持 3 天免扫码"
-                : "连接浏览器发布助手扩展后，可自动维持微信公众号 3 天登录态")),
+                ? "连接发布助手后可保活与手动续期（最长约 72h）"
+                : "连接浏览器发布助手扩展后，可检测并手动续期公众号登录态（预计最长 72h，关闭浏览器或无免扫码权限时会提前失效）")),
       heartbeatText: "",
       lastError: "",
       enabled: ka ? Boolean(ka.enabled) : true,
@@ -366,8 +515,8 @@ export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
       tone: "muted",
       accountName,
       primaryText: compact
-        ? "点击「立即保活」同步保活状态"
-        : "发布助手已连接，点击「立即保活」同步公众号保活状态",
+        ? "点击「立即续期」同步保活状态"
+        : "发布助手已连接，点击「立即续期」同步公众号保活状态",
       heartbeatText: "",
       lastError: "",
       enabled: true,
@@ -380,7 +529,7 @@ export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
   const autoRenew = ka.autoRenew !== false;
   const intervalMinutes = Number(ka.intervalMinutes) || 15;
   const rawStatus = !enabled ? "disabled" : String(ka.status || "idle");
-  const validityText = formatWxKeepAliveValidity(ka.estimatedExpireAt);
+  const validityText = formatWxKeepAliveValidity(ka.estimatedExpireAt, Date.now(), ka.expireSource || "");
   const heartbeatText = formatWxKeepAliveHeartbeat(ka.lastHeartbeatAt);
   const lastMsg = String(ka.lastMessage || "").trim();
   const lastErr = String(ka.lastError || "").trim();
@@ -393,7 +542,7 @@ export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
     case "renewed":
       badge = "已续期";
       tone = "ok";
-      primaryText = validityText || lastMsg || "已完成每日免扫码续期，登录态预计可保持 72 小时";
+      primaryText = validityText || lastMsg || "已完成免扫码续期（关闭浏览器或 Cookie 提前失效时需重新扫码）";
       break;
     case "active":
       badge = "保活中";
@@ -404,7 +553,7 @@ export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
       badge = "仅心跳";
       tone = ka.switchPermit === false ? "warn" : "ok";
       primaryText = validityText || lastMsg || (ka.switchPermit === false
-        ? `当前会话未开放免扫码续期，已启用 ${intervalMinutes} 分钟心跳保活`
+        ? "当前公众号暂不支持免扫码续期（仅保持心跳，浏览器关闭或满约 72h 后需重新扫码）"
         : `每 ${intervalMinutes} 分钟心跳保活中（未开启每日自动续期）`);
       break;
     case "deferred_open_tab":
@@ -429,12 +578,12 @@ export function describeWeixinKeepAlive(pubStatus, { compact = false } = {}) {
     case "error":
       badge = "保活异常";
       tone = "err";
-      primaryText = lastErr || lastMsg || "保活请求异常，请点击「立即保活」重试";
+      primaryText = lastErr || lastMsg || "保活请求异常，请点击「立即续期」重试";
       break;
     default:
       badge = "待保活";
       tone = "muted";
-      primaryText = validityText || lastMsg || "等待首次心跳检测，可点击「立即保活」立即执行";
+      primaryText = validityText || lastMsg || "等待首次心跳检测，可点击「立即续期」立即执行";
       break;
   }
 
@@ -955,7 +1104,7 @@ export async function openPublishModal(opts = {}) {
   const progressBox = el("div", { class: "pub-progress-box hidden" });
   const submitBtn = el("button", { type: "button", class: "btn btn-primary" }, "🚀 开始发布 / 存草稿");
 
-  // Compact WeChat MP 3-day keep-alive inline bar (targeted DOM updates, #941)
+  // Compact WeChat MP keep-alive inline bar (targeted DOM updates, #941 / #1007)
   let wxkaBusy = false;
   const wxkaPill = el("span", { class: "pub-wxka-pill is-muted" }, "检测中");
   const wxkaText = el("span", { class: "pub-wxka-inline-text muted" }, "正在检测公众号保活状态…");
@@ -987,7 +1136,7 @@ export async function openPublishModal(opts = {}) {
         if (res?.weixinKeepAlive) {
           statusData = { ...statusData, weixinKeepAlive: res.weixinKeepAlive };
         }
-        toast(nextEnabled ? "已开启公众号登录保活（三天不掉）" : "已暂停公众号登录保活");
+        toast(nextEnabled ? "已开启公众号登录保活（预计最长 72h，关闭浏览器或无权限时可能提前失效）" : "已暂停公众号登录保活");
       } catch (e) {
         toast(formatWxKeepAliveActionError(e, statusData));
       } finally {
@@ -1028,7 +1177,7 @@ export async function openPublishModal(opts = {}) {
         if (body.isConnected) renderWxKeepAliveBar();
       }
     },
-  }, "立即保活");
+  }, "立即续期");
   const wxKeepAliveBar = el("div", { class: "pub-wxka-inline" },
     el("div", { class: "pub-wxka-inline-info" },
       el("span", { class: "pub-wxka-inline-label" }, "登录保活"),
@@ -1050,7 +1199,7 @@ export async function openPublishModal(opts = {}) {
       wxkaToggle.disabled = true;
       wxkaToggleWrap.classList.add("is-disabled");
       wxkaTriggerBtn.disabled = true;
-      wxkaTriggerBtn.textContent = "立即保活";
+      wxkaTriggerBtn.textContent = "立即续期";
       return;
     }
     const info = describeWeixinKeepAlive(statusData, { compact: true });
@@ -1062,8 +1211,9 @@ export async function openPublishModal(opts = {}) {
     const controlsBlocked = wxkaBusy || !info.connected || info.outdated;
     wxkaToggle.disabled = controlsBlocked;
     wxkaToggleWrap.classList.toggle("is-disabled", controlsBlocked);
-    wxkaTriggerBtn.disabled = controlsBlocked;
-    wxkaTriggerBtn.textContent = wxkaBusy ? "保活中…" : "立即保活";
+    wxkaTriggerBtn.disabled = controlsBlocked || !info.enabled;
+    wxkaTriggerBtn.title = !info.enabled && info.connected && !info.outdated ? "请先开启公众号登录保活开关" : "";
+    wxkaTriggerBtn.textContent = wxkaBusy ? "续期中…" : "立即续期";
   };
 
   const currentWeixinAccountKey = () => String(statusData?.platforms?.weixin?.username || "").trim();
@@ -1145,6 +1295,7 @@ export async function openPublishModal(opts = {}) {
     return list;
   };
 
+  let renderWeixinComplianceLint = null;
   const renderPreflight = () => {
     clear(preflightBox);
     if (selected.size === 0) {
@@ -1179,6 +1330,9 @@ export async function openPublishModal(opts = {}) {
       preflightBox.appendChild(ul);
     }
     syncSubmitBtn();
+    if (typeof renderWeixinComplianceLint === "function") {
+      renderWeixinComplianceLint();
+    }
   };
 
   const schedulePreflight = () => {
@@ -2169,6 +2323,106 @@ export async function openPublishModal(opts = {}) {
     style: { fontSize: "11.5px", lineHeight: "1.45", padding: "0 2px" },
   }, "平台发布提醒：按《人工智能生成合成内容标识办法》（GB 45438-2025），公开发布前请勾选平台 AI 生成或辅助标识。");
 
+  const wxComplianceBox = el("div", {
+    class: "pub-tune-card hidden",
+    style: {
+      gap: "6px",
+      padding: "10px 12px",
+      borderRadius: "8px",
+      border: "1px solid var(--line, #e5e0d5)",
+      background: "var(--surface, #ffffff)",
+    },
+    role: "region",
+    "aria-label": "公众号发布前合规自检",
+  });
+  let lastWxLintSig = "";
+  renderWeixinComplianceLint = () => {
+    const result = lintWeixinCompliance({
+      title: initTitle,
+      content: curPlain || curMarkdown,
+      targets: Array.from(selected),
+    });
+    if (!result.active) {
+      if (lastWxLintSig !== "inactive") {
+        lastWxLintSig = "inactive";
+        wxComplianceBox.classList.add("hidden");
+        clear(wxComplianceBox);
+        aiComplianceTip.classList.remove("hidden");
+      }
+      return;
+    }
+    const sig = JSON.stringify({
+      clean: result.clean,
+      items: result.items.map((it) => `${it.level}:${it.code}:${it.message}`),
+    });
+    if (sig === lastWxLintSig) return;
+    lastWxLintSig = sig;
+    aiComplianceTip.classList.add("hidden");
+    wxComplianceBox.classList.remove("hidden");
+    clear(wxComplianceBox);
+
+    const warnCount = result.items.filter((it) => it.level === "warn").length;
+    const head = el("div", {
+      style: {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "8px",
+        fontSize: "12px",
+        fontWeight: "600",
+        color: warnCount > 0 ? "#9a5404" : "#2e7d32",
+      },
+    },
+      el("span", null, warnCount > 0 ? `公众号合规预检（${warnCount} 项提醒，不阻断发布）` : "公众号合规预检（未发现常见限流风险）"),
+      el("span", {
+        style: {
+          fontSize: "11px",
+          fontWeight: "500",
+          padding: "1px 7px",
+          borderRadius: "999px",
+          background: warnCount > 0 ? "#fff3e0" : "#e8f5e9",
+          color: warnCount > 0 ? "#9a5404" : "#2e7d32",
+          whiteSpace: "nowrap",
+        },
+      }, "非阻断")
+    );
+
+    const listEl = el("div", { class: "col", style: { gap: "4px", marginTop: "2px" } });
+    for (const item of result.items) {
+      let bg = "#f4f6fa";
+      let fg = "#2b4368";
+      let icon = "ℹ";
+      if (item.level === "warn") {
+        bg = "#fff8eb";
+        fg = "#8a4b00";
+        icon = "⚠";
+      } else if (item.level === "ok") {
+        bg = "#eef7ef";
+        fg = "#256628";
+        icon = "✓";
+      }
+      listEl.appendChild(el("div", {
+        style: {
+          display: "flex",
+          alignItems: "flex-start",
+          gap: "6px",
+          fontSize: "11.5px",
+          lineHeight: "1.45",
+          padding: "5px 8px",
+          borderRadius: "6px",
+          background: bg,
+          color: fg,
+        },
+      },
+        el("span", { "aria-hidden": "true", style: { flexShrink: "0", fontWeight: "700" } }, icon),
+        el("span", null, item.message)
+      ));
+    }
+
+    wxComplianceBox.append(head, listEl);
+  };
+  renderWeixinComplianceLint();
+
   const body = el("div", { class: "col pub-modal-body", style: { gap: "10px" } },
     ...[
       summaryLineBox,
@@ -2181,6 +2435,7 @@ export async function openPublishModal(opts = {}) {
       tuningBox,
       preflightBox,
       pacingTip,
+      wxComplianceBox,
       aiComplianceTip,
       progressBox,
     ].filter(Boolean)

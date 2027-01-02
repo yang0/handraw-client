@@ -54,6 +54,22 @@ function formatShortTime(iso) {
   return `${hh}:${mi}`;
 }
 
+function formatKeepAliveExpiryMeta(estimatedExpireAt, expireSource, nowMs = Date.now()) {
+  if (!estimatedExpireAt) return "";
+  const expMs = Date.parse(String(estimatedExpireAt));
+  if (!Number.isFinite(expMs)) return "";
+  const diffMs = expMs - nowMs;
+  if (diffMs <= 0) return "登录态可能已过期，建议重新扫码";
+  const timeText = formatShortDateTime(expMs);
+  const sourceLabel = expireSource === "cookie" ? "实际Cookie到期" : "按72h估算";
+  if (diffMs < 3600000) {
+    const mins = Math.max(1, Math.round(diffMs / 60000));
+    return `剩余约 ${mins} 分钟（${sourceLabel} · 至 ${timeText}）`;
+  }
+  const hrs = Math.max(1, Math.round(diffMs / 3600000));
+  return `剩余约 ${hrs} 小时（${sourceLabel} · 至 ${timeText}）`;
+}
+
 function renderKeepAlive(ka) {
   const state = ka || {};
   const enabled = state.enabled !== false;
@@ -73,8 +89,8 @@ function renderKeepAlive(ka) {
 
   const metaParts = [];
   if (state.accountName) metaParts.push(state.accountName);
-  const expText = formatShortDateTime(state.estimatedExpireAt);
-  if (expText) metaParts.push(`预计有效至 ${expText}`);
+  const expMeta = formatKeepAliveExpiryMeta(state.estimatedExpireAt, state.expireSource);
+  if (expMeta) metaParts.push(expMeta);
   const hbText = formatShortTime(state.lastHeartbeatAt);
   if (hbText) metaParts.push(`上次心跳 ${hbText}`);
 
@@ -227,7 +243,7 @@ wxkaAutoRenewIn.onchange = updateKeepAliveConfig;
 
 wxkaTriggerBtn.onclick = async () => {
   wxkaTriggerBtn.disabled = true;
-  wxkaTriggerBtn.textContent = "保活中…";
+  wxkaTriggerBtn.textContent = "续期中…";
   try {
     const res = await chrome.runtime.sendMessage({
       type: "TRIGGER_WX_KEEPALIVE",
@@ -238,7 +254,7 @@ wxkaTriggerBtn.onclick = async () => {
       await load();
     }
   } finally {
-    wxkaTriggerBtn.textContent = "立即保活";
+    wxkaTriggerBtn.textContent = "立即续期";
     wxkaTriggerBtn.disabled = !wxkaEnabledIn.checked;
   }
 };

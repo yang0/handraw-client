@@ -1104,7 +1104,7 @@ func (s *Server) publisherWeixinUploadImages(w http.ResponseWriter, r *http.Requ
 		return nil, &apiError{
 			Status: http.StatusGatewayTimeout,
 			Code:   "publisher_timeout",
-			Msg:    "等待发布助手上传配图超时，请确认「手绘风多平台发布助手」已更新至 v1.0.30 并重新加载",
+			Msg:    "等待发布助手上传配图超时，请确认「手绘风多平台发布助手」已更新至 v1.0.31 并重新加载",
 		}
 	case <-r.Context().Done():
 		return nil, r.Context().Err()

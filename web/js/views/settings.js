@@ -1983,7 +1983,7 @@ export async function renderSettings(root, ctx, params = {}) {
       wxkaEnabledWrap.classList.add("is-disabled");
       wxkaAutoRenewWrap.classList.add("is-disabled");
       wxkaTriggerBtn.disabled = true;
-      wxkaTriggerBtn.textContent = "立即保活";
+      wxkaTriggerBtn.textContent = "立即续期";
       return;
     }
     const info = describeWeixinKeepAlive(pubMeta, { compact: false });
@@ -2020,8 +2020,9 @@ export async function renderSettings(root, ctx, params = {}) {
     wxkaEnabledWrap.classList.toggle("is-disabled", baseBlocked || !info.connected || info.outdated);
     wxkaAutoRenewChk.disabled = autoRenewBlocked;
     wxkaAutoRenewWrap.classList.toggle("is-disabled", autoRenewBlocked);
-    wxkaTriggerBtn.disabled = wxkaBusy;
-    wxkaTriggerBtn.textContent = wxkaBusy ? "保活中…" : "立即保活";
+    wxkaTriggerBtn.disabled = autoRenewBlocked;
+    wxkaTriggerBtn.title = !info.enabled && info.connected && !info.outdated ? "请先开启公众号登录保活开关" : "";
+    wxkaTriggerBtn.textContent = wxkaBusy ? "续期中…" : "立即续期";
   };
 
   const applyWxKeepAliveConfig = async (nextEnabled, nextAutoRenew) => {
@@ -2106,12 +2107,12 @@ export async function renderSettings(root, ctx, params = {}) {
         if (root.isConnected && root._settingsRenderSeq === seq) renderWxKeepAlive();
       }
     },
-  }, "立即保活");
+  }, "立即续期");
 
   const wxKeepAliveSection = el("div", { class: "pub-wxka-card" },
     el("div", { class: "pub-wxka-head" },
       el("div", { class: "pub-wxka-title-row" },
-        el("strong", { class: "pub-wxka-title" }, "公众号登录保活（三天不掉）"),
+        el("strong", { class: "pub-wxka-title" }, "公众号登录保活（支持手动续期）"),
         wxkaStatusPill,
         wxkaAccountEl
       ),
@@ -2124,7 +2125,7 @@ export async function renderSettings(root, ctx, params = {}) {
     el("div", { class: "pub-wxka-controls" },
       wxkaEnabledWrap,
       wxkaAutoRenewWrap,
-      el("span", { class: "pub-wxka-hint muted" }, "编辑页打开时自动避让，不中断草稿编辑")
+      el("span", { class: "pub-wxka-hint muted" }, "预计最长 72h，关闭浏览器或无免扫码权限时会提前失效；编辑页打开时自动避让")
     )
   );
 

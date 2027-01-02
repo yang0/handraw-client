@@ -48,9 +48,10 @@ export function localCalendarDate(nowMs = Date.now()) {
 }
 
 export function shouldAttemptDailyRenew(state, nowMs = Date.now(), forceRenew = false) {
-  if (!state || !state.enabled || !state.autoRenew) return false;
-  if (state.switchPermit === false) return false;
+  if (!state || !state.enabled) return false;
   if (forceRenew) return true;
+  if (!state.autoRenew) return false;
+  if (state.switchPermit === false) return false;
   return state.lastRenewedDate !== localCalendarDate(nowMs);
 }
 
@@ -84,11 +85,14 @@ export function parseSwitchAcctListResp(json) {
   };
 }
 
-export function computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs = Date.now()) {
+export function computeExpiryInfo(cookieExpSec, lastRenewedMs, nowMs = Date.now()) {
   const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
   const expSec = Number(cookieExpSec);
   if (Number.isFinite(expSec) && expSec > 0 && expSec * 1000 > now) {
-    return new Date(Math.round(expSec * 1000)).toISOString();
+    return {
+      estimatedExpireAt: new Date(Math.round(expSec * 1000)).toISOString(),
+      expireSource: "cookie",
+    };
   }
   const renewedMs =
     typeof lastRenewedMs === "number"
@@ -97,9 +101,22 @@ export function computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs = Da
         ? Date.parse(lastRenewedMs)
         : NaN;
   if (Number.isFinite(renewedMs) && renewedMs > 0) {
-    return new Date(renewedMs + RENEW_TTL_MS).toISOString();
+    return {
+      estimatedExpireAt: new Date(renewedMs + RENEW_TTL_MS).toISOString(),
+      expireSource: "estimate",
+    };
   }
-  return "";
+  return { estimatedExpireAt: "", expireSource: "" };
+}
+
+export function computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs = Date.now()) {
+  return computeExpiryInfo(cookieExpSec, lastRenewedMs, nowMs).estimatedExpireAt;
+}
+
+function applyExpiry(state, cookieExpSec, lastRenewedMs, nowMs) {
+  const info = computeExpiryInfo(cookieExpSec, lastRenewedMs, nowMs);
+  state.estimatedExpireAt = info.estimatedExpireAt;
+  state.expireSource = info.expireSource;
 }
 
 export function hasActiveWeixinEditorTab(tabs) {
@@ -130,6 +147,7 @@ function createDefaultState() {
     lastRenewedAt: "",
     lastRenewedDate: "",
     estimatedExpireAt: "",
+    expireSource: "",
     nextHeartbeatAt: "",
     failCount: 0,
     lastMessage: "等待首次保活检测",
@@ -146,6 +164,10 @@ function normalizeState(raw) {
   const status = VALID_STATUSES.has(raw.status) ? raw.status : (enabled ? "idle" : "disabled");
   const switchPermit = typeof raw.switchPermit === "boolean" ? raw.switchPermit : null;
   const failCount = Number.isFinite(Number(raw.failCount)) ? Math.max(0, Math.floor(Number(raw.failCount))) : 0;
+  const estimatedExpireAt = String(raw.estimatedExpireAt || "");
+  const expireSource = estimatedExpireAt && (raw.expireSource === "cookie" || raw.expireSource === "estimate")
+    ? raw.expireSource
+    : "";
   return {
     enabled,
     autoRenew,
@@ -157,7 +179,8 @@ function normalizeState(raw) {
     lastHeartbeatAt: String(raw.lastHeartbeatAt || ""),
     lastRenewedAt: String(raw.lastRenewedAt || ""),
     lastRenewedDate: String(raw.lastRenewedDate || ""),
-    estimatedExpireAt: String(raw.estimatedExpireAt || ""),
+    estimatedExpireAt,
+    expireSource,
     nextHeartbeatAt: String(raw.nextHeartbeatAt || ""),
     failCount,
     lastMessage: String(raw.lastMessage || ""),
@@ -283,7 +306,7 @@ export async function updateWeixinKeepAliveConfig(patch = {}) {
       next.lastMessage = `已关闭每日自动续期，当前为 ${next.intervalMinutes} 分钟心跳保活`;
     } else if (next.autoRenew && next.status === "heartbeat_only" && next.switchPermit !== false) {
       next.status = "active";
-      next.lastMessage = "已开启每日自动免扫码续期";
+      next.lastMessage = "已开启每日自动免扫码续期（关闭浏览器或无权限时可能提前失效）";
     }
   } else if (prev.intervalMinutes !== next.intervalMinutes && next.enabled) {
     next.nextHeartbeatAt = new Date(Date.now() + next.intervalMinutes * 60 * 1000).toISOString();
@@ -329,6 +352,7 @@ async function executeWeixinKeepAlive({ trigger = "alarm", forceRenew = false } 
     state.status = "logged_out";
     state.failCount = nextFailCount;
     state.estimatedExpireAt = "";
+    state.expireSource = "";
     state.lastError = String(auth?.error || "");
     state.lastMessage = "公众号登录已失效，请前往 mp.weixin.qq.com 重新扫码登录";
     state.nextHeartbeatAt =
@@ -373,7 +397,7 @@ async function executeWeixinKeepAlive({ trigger = "alarm", forceRenew = false } 
     const openTabs = await queryWeixinTabs();
     if (!forceRenew && hasActiveWeixinEditorTab(openTabs)) {
       state.status = "deferred_open_tab";
-      state.estimatedExpireAt = computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs);
+      applyExpiry(state, cookieExpSec, lastRenewedMs, nowMs);
       state.nextHeartbeatAt = nextHeartbeatAt;
       state.lastMessage = "检测到公众号后台编辑页已打开，本次仅做心跳保活，关闭编辑页后将自动续期";
       const saved = await saveInternalState(state, meta);
@@ -434,6 +458,7 @@ async function executeWeixinKeepAlive({ trigger = "alarm", forceRenew = false } 
           state.status = "logged_out";
           state.failCount = (state.failCount || 0) + 1;
           state.estimatedExpireAt = "";
+          state.expireSource = "";
           state.lastError = renewOutcome.errMsg || "";
           state.lastMessage = "公众号登录已失效，请前往 mp.weixin.qq.com 重新扫码登录";
           state.nextHeartbeatAt = nextHeartbeatAt;
@@ -445,10 +470,10 @@ async function executeWeixinKeepAlive({ trigger = "alarm", forceRenew = false } 
           state.switchPermit = false;
           meta.switchCheckedDate = today;
           state.status = "heartbeat_only";
-          state.estimatedExpireAt = computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs);
+          applyExpiry(state, cookieExpSec, lastRenewedMs, nowMs);
           state.nextHeartbeatAt = nextHeartbeatAt;
           state.lastError = "";
-          state.lastMessage = `当前会话未开放免扫码切换权限，已启用 ${state.intervalMinutes} 分钟心跳保活`;
+          state.lastMessage = "当前公众号暂不支持免扫码续期（仅保持心跳，浏览器关闭或满约 72h 后需重新扫码）";
           const saved = await saveInternalState(state, meta);
           return { state: saved, auth };
         }
@@ -456,10 +481,10 @@ async function executeWeixinKeepAlive({ trigger = "alarm", forceRenew = false } 
         if (renewOutcome.kind === "missing_username") {
           state.switchPermit = true;
           state.status = "heartbeat_only";
-          state.estimatedExpireAt = computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs);
+          applyExpiry(state, cookieExpSec, lastRenewedMs, nowMs);
           state.nextHeartbeatAt = nextHeartbeatAt;
           state.lastError = "";
-          state.lastMessage = `未能读取公众号原始 ID，已启用 ${state.intervalMinutes} 分钟心跳保活`;
+          state.lastMessage = `未能读取公众号原始 ID，暂仅保持 ${state.intervalMinutes} 分钟心跳（关闭浏览器或到期后需重新扫码）`;
           const saved = await saveInternalState(state, meta);
           return { state: saved, auth };
         }
@@ -468,7 +493,7 @@ async function executeWeixinKeepAlive({ trigger = "alarm", forceRenew = false } 
           state.switchPermit = true;
           state.status = "error";
           state.lastError = renewOutcome.errMsg || "switchacct failed";
-          state.estimatedExpireAt = computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs);
+          applyExpiry(state, cookieExpSec, lastRenewedMs, nowMs);
           state.nextHeartbeatAt = nextHeartbeatAt;
           state.lastMessage = "心跳保活正常，但本次免扫码续期未成功，将在下次周期重试";
           const saved = await saveInternalState(state, meta);
@@ -481,6 +506,7 @@ async function executeWeixinKeepAlive({ trigger = "alarm", forceRenew = false } 
           state.status = "logged_out";
           state.failCount = (state.failCount || 0) + 1;
           state.estimatedExpireAt = "";
+          state.expireSource = "";
           state.lastError = String(refreshedAuth?.error || "");
           state.lastMessage = "公众号登录已失效，请前往 mp.weixin.qq.com 重新扫码登录";
           state.nextHeartbeatAt = nextHeartbeatAt;
@@ -500,37 +526,52 @@ async function executeWeixinKeepAlive({ trigger = "alarm", forceRenew = false } 
         state.lastHeartbeatAt = renewNowIso;
         state.lastRenewedAt = renewNowIso;
         state.lastRenewedDate = localCalendarDate(renewNowMs);
-        state.estimatedExpireAt = computeEstimatedExpireAt(cookieExpSec, renewNowMs, renewNowMs);
+        applyExpiry(state, cookieExpSec, renewNowMs, renewNowMs);
         state.nextHeartbeatAt = new Date(renewNowMs + state.intervalMinutes * 60 * 1000).toISOString();
         state.failCount = 0;
         state.lastError = "";
-        state.lastMessage = "已完成每日免扫码续期，登录态预计可保持 72 小时";
+        const renewLabel = trigger === "manual" || forceRenew ? "已完成手动免扫码续期" : "已完成每日免扫码续期";
+        const expireHint = state.expireSource === "cookie" ? "已读取实际 Cookie 到期时间" : "按 72h 估算";
+        state.lastMessage = `${renewLabel}（${expireHint}；关闭浏览器或 Cookie 提前失效时需重新扫码）`;
         const saved = await saveInternalState(state, meta);
         return { state: saved, auth: refreshedAuth };
       } catch (err) {
         state.status = "error";
         state.lastError = err?.message || String(err);
-        state.estimatedExpireAt = computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs);
+        applyExpiry(state, cookieExpSec, lastRenewedMs, nowMs);
         state.nextHeartbeatAt = nextHeartbeatAt;
         state.lastMessage = "心跳保活正常，但本次免扫码续期请求异常，稍后将自动重试";
         const saved = await saveInternalState(state, meta);
         return { state: saved, auth };
       }
+    } else {
+      state.status = forceRenew ? "error" : "heartbeat_only";
+      applyExpiry(state, cookieExpSec, lastRenewedMs, nowMs);
+      state.nextHeartbeatAt = nextHeartbeatAt;
+      state.lastError = forceRenew ? "missing_token" : "";
+      state.lastMessage = "心跳保活正常，但未获取到公众号会话 token，本次未执行免扫码续期";
+      const saved = await saveInternalState(state, meta);
+      return { state: saved, auth };
     }
   }
 
   // L1 heartbeat succeeded; daily renew not needed or disabled.
   const heartbeatOnly = state.switchPermit === false || !state.autoRenew;
   state.status = heartbeatOnly ? "heartbeat_only" : "active";
-  state.estimatedExpireAt = computeEstimatedExpireAt(cookieExpSec, lastRenewedMs, nowMs);
+  applyExpiry(state, cookieExpSec, lastRenewedMs, nowMs);
   state.nextHeartbeatAt = nextHeartbeatAt;
   state.lastError = "";
   if (!state.autoRenew) {
-    state.lastMessage = `心跳保活正常（每 ${state.intervalMinutes} 分钟，未开启自动续期）`;
+    state.lastMessage = `心跳保活正常（每 ${state.intervalMinutes} 分钟，未开启自动续期；可点「立即续期」手动尝试，关闭浏览器可能提前失效）`;
   } else if (state.switchPermit === false) {
-    state.lastMessage = `当前会话未开放免扫码切换权限，已启用 ${state.intervalMinutes} 分钟心跳保活`;
+    state.lastMessage = "当前公众号暂不支持免扫码续期（仅保持心跳，浏览器关闭或满约 72h 后需重新扫码）";
+  } else if (state.lastRenewedDate === today) {
+    const expireHint = state.expireSource === "cookie"
+      ? "按实际 Cookie 到期"
+      : (state.expireSource === "estimate" ? "按 72h 估算" : "待读取到期时间");
+    state.lastMessage = `心跳保活正常，今日已完成免扫码续期（${expireHint}，关闭浏览器可能提前失效）`;
   } else {
-    state.lastMessage = "公众号登录态保活中，今日已完成免扫码续期";
+    state.lastMessage = `心跳保活正常（每 ${state.intervalMinutes} 分钟，等待下次自动续期或点击「立即续期」）`;
   }
 
   const saved = await saveInternalState(state, meta);
