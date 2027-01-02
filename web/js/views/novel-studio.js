@@ -106,7 +106,122 @@ export async function renderNovelStudio(host, {
     } catch {}
   }
 
+  let cancelAssetFocusLocator = null;
+
+  function normalizeAssetFocusTarget(target) {
+    if (typeof target === "string") {
+      return { chapterKey: target, kind: "", id: "", lookId: "", name: "" };
+    }
+    if (target && typeof target === "object") {
+      return {
+        chapterKey: String(target.chapterKey || ""),
+        kind: String(target.kind || ""),
+        id: String(target.id || target.characterId || ""),
+        lookId: String(target.lookId || ""),
+        name: String(target.name || ""),
+      };
+    }
+    return { chapterKey: "", kind: "", id: "", lookId: "", name: "" };
+  }
+
+  function startAssetFocusLocator(stageEl, target) {
+    if (!stageEl || !target?.kind || !target?.id) return;
+    if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+    const esc = (v) => (typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(String(v))
+      : String(v).replace(/["\\]/g, "\\$&"));
+    const cardSelector = `[data-ak-key="${esc(`${target.kind}:${target.id}`)}"]`;
+    const lookSelector = target.kind === "character" && target.lookId
+      ? `[data-ak-look-key="${esc(`character:${target.id}:${target.lookId}`)}"]`
+      : "";
+    const reducedMotion = typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const scrollBehavior = reducedMotion ? "auto" : "smooth";
+
+    let done = false;
+    let openedCard = false;
+    let clickedLook = false;
+    let timer = null;
+    const restoreTimers = [];
+
+    const flashHighlight = (node) => {
+      if (!node || !node.style) return;
+      const prevOutline = node.style.outline || "";
+      const prevOffset = node.style.outlineOffset || "";
+      node.style.outline = "2px solid var(--accent, #ba3e27)";
+      node.style.outlineOffset = "2px";
+      const t = setTimeout(() => {
+        if (!node.isConnected) return;
+        node.style.outline = prevOutline;
+        node.style.outlineOffset = prevOffset;
+      }, 2400);
+      restoreTimers.push(t);
+    };
+
+    const observer = new MutationObserver(() => { tryLocate(); });
+
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      observer.disconnect();
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      stageEl.removeEventListener("pointerdown", onUserInteract, true);
+    };
+
+    const onUserInteract = (ev) => {
+      if (ev && ev.isTrusted) cancel();
+    };
+
+    const tryLocate = () => {
+      if (done || !stageEl.isConnected) {
+        cancel();
+        return;
+      }
+      if (lookSelector) {
+        const lookBtn = stageEl.querySelector(lookSelector);
+        if (lookBtn) {
+          if (!clickedLook && !lookBtn.classList?.contains("is-active")) {
+            clickedLook = true;
+            lookBtn.click();
+            return;
+          }
+          lookBtn.scrollIntoView?.({ block: "center", behavior: scrollBehavior });
+          flashHighlight(lookBtn);
+          cancel();
+          return;
+        }
+      }
+      if (!openedCard) {
+        const card = stageEl.querySelector(cardSelector);
+        if (card) {
+          openedCard = true;
+          card.scrollIntoView?.({ block: "center", behavior: scrollBehavior });
+          flashHighlight(card);
+          card.click();
+          if (!lookSelector) {
+            cancel();
+          }
+        }
+      }
+    };
+
+    cancelAssetFocusLocator = () => {
+      cancel();
+      while (restoreTimers.length) clearTimeout(restoreTimers.pop());
+    };
+    stageEl.addEventListener("pointerdown", onUserInteract, true);
+    observer.observe(stageEl, { childList: true, subtree: true });
+    timer = setTimeout(cancel, 6000);
+    tryLocate();
+  }
+
   function cleanupTab() {
+    cancelAssetFocusLocator?.();
+    cancelAssetFocusLocator = null;
     selectScanChapters = null;
     if (typeof st.disposeTab === "function") {
       try { st.disposeTab(); } catch {}
@@ -1098,6 +1213,7 @@ export async function renderNovelStudio(host, {
   }
 
   function paintMain(focusAssetChapter = "") {
+    const assetFocus = normalizeAssetFocusTarget(focusAssetChapter);
     saveStudioState();
     cleanupTab();
     clear(main);
@@ -1285,7 +1401,8 @@ export async function renderNovelStudio(host, {
         volumes: st.volumes,
         flatChapters: st.flatChapters,
         currentChapterKey: st.selectedKey,
-        focusAssetChapter: typeof focusAssetChapter === "string" ? focusAssetChapter : "",
+        focusAssetChapter: assetFocus.id ? "" : assetFocus.chapterKey,
+        focusAssetTarget: assetFocus.id ? assetFocus : null,
         modRes,
         ctx,
         returnToNovel: getReturnToNovelPayload("assets"),
@@ -1300,6 +1417,9 @@ export async function renderNovelStudio(host, {
           void refreshReadiness();
         },
       });
+      if (assetFocus.kind && assetFocus.id) {
+        startAssetFocusLocator(stage, assetFocus);
+      }
     } else if (st.tab === "storyboard") {
       st.disposeTab = renderComicStoryboard(stage, {
         projectDir: st.activeDir,
@@ -1314,6 +1434,21 @@ export async function renderNovelStudio(host, {
           if (!validTabs.has(nextTab)) return;
           st.tab = nextTab;
           paintMain(focusChKey);
+        },
+        onKitUpdated: (nextKit) => {
+          if (nextKit && nextKit.id && nextKit.id === st.manifest?.assetKitId) {
+            const chars = Array.isArray(nextKit.characters) ? nextKit.characters : [];
+            st.readiness = {
+              ...st.readiness,
+              loaded: true,
+              kit: nextKit,
+              charCount: chars.length,
+              castCount: chars.filter(charHasTurnaround).length,
+            };
+            syncNavStatus();
+          } else {
+            void refreshReadiness();
+          }
         },
         onImportNovel: openImportIntoProject,
         onTreeRefresh: () => void refreshTreeMetadataOnly(),

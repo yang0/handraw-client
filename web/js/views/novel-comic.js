@@ -54,21 +54,114 @@ export function isEphemeralAssetScope(scope) {
   return s === "ephemeral" || s === "transient" || s === "once" || s === "龙套" || s === "过场" || s === "临时" || s === "单章" || s === "路人";
 }
 
+function bindingDedupKey(b) {
+  return JSON.stringify([
+    b?.chapter || "",
+    b?.adaptation || "",
+    b?.path || "",
+    b?.kitId || "",
+    b?.characterId || "",
+    b?.scene || "",
+    b?.anchor || "",
+    b?.text || "",
+    Number(b?.line || 0),
+  ]);
+}
+
+function collectUniqueBindings(occurrences, predicate) {
+  const seen = new Set();
+  const out = [];
+  for (const occ of occurrences || []) {
+    if (!predicate(occ)) continue;
+    const b = occ?.binding;
+    if (!b || !b.characterId || !b.kitId || !b.scene || !b.text || !(Number(b.line) >= 1)) continue;
+    const key = bindingDedupKey(b);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      chapter: b.chapter || "",
+      adaptation: b.adaptation || "",
+      path: b.path || "",
+      kitId: b.kitId || "",
+      characterId: b.characterId || "",
+      scene: b.scene || "",
+      anchor: b.anchor || "",
+      text: b.text || "",
+      line: Number(b.line),
+      lookId: b.lookId || "",
+      lookLabel: b.lookLabel || "",
+    });
+  }
+  return out;
+}
+
 export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
   const keys = [cd.key, ...(cd.sourceChapters || [])].filter(Boolean);
   const hits = chapterMentions(cd, kit);
   const relevant = item => hits.has(item) || keys.some(k => includedInChapter(item, k) &&
     (item.chapterKeys?.includes(k) || item.looks?.some(l => l.chapterKeys?.includes(k) || l.preferredChapters?.includes(k))));
-  const missing = new Set(), characterFallbacks = [], sceneFallbacks = [], notes = new Set();
+  const missing = new Set(), missingItems = [], missingItemKeys = new Set();
+  const characterFallbacks = [], sceneFallbacks = [], notes = new Set();
   const refs = new Map(), optionalCharRefs = new Map(), sceneRefs = new Map();
   const characters = [], scenes = [], props = [];
-  function check(name, item) {
+  function recordMissingItem(entry) {
+    if (!entry) return;
+    const dedupKey = [entry.kind || "", entry.id || "", entry.lookId || "", entry.reason || ""].join(":");
+    if (missingItemKeys.has(dedupKey)) return;
+    missingItemKeys.add(dedupKey);
+    missingItems.push({
+      kind: entry.kind || "",
+      id: entry.id || "",
+      name: entry.name || "",
+      lookId: entry.lookId || "",
+      lookLabel: entry.lookLabel || "",
+      age: entry.age || "",
+      reason: entry.reason || "missing_image",
+      reasonLabel: entry.reasonLabel || "缺图",
+      label: entry.label || "",
+      hasImage: Boolean(entry.hasImage),
+      canGenerate: Boolean(entry.canGenerate),
+      canClearNeedsUpdate: Boolean(entry.canClearNeedsUpdate),
+      canUnlink: Boolean(entry.canUnlink),
+      unlinkKind: entry.unlinkKind || "",
+      unlinkDisabledReason: entry.unlinkDisabledReason || "",
+      unlinkBindings: Array.isArray(entry.unlinkBindings) ? entry.unlinkBindings : [],
+      unlinkChapterKeys: Array.isArray(entry.unlinkChapterKeys) ? entry.unlinkChapterKeys : [],
+    });
+  }
+  function check(name, item, meta = {}) {
     const ref = item?.refSpecs?.[0];
     const path = ref?.path || ref?.localPath;
-    if (!path || item.needsUpdate) missing.add(name + (item?.needsUpdate ? "（待更新）" : "（缺图）"));
-    else {
+    const baseMeta = {
+      kind: meta.kind || "",
+      id: meta.id || "",
+      name: meta.name || "",
+      lookId: meta.lookId || "",
+      lookLabel: meta.lookLabel || "",
+      age: meta.age || "",
+      canUnlink: Boolean(meta.canUnlink),
+      unlinkKind: meta.unlinkKind || "",
+      unlinkDisabledReason: meta.unlinkDisabledReason || "",
+      unlinkBindings: Array.isArray(meta.unlinkBindings) ? meta.unlinkBindings : [],
+      unlinkChapterKeys: Array.isArray(meta.unlinkChapterKeys) ? meta.unlinkChapterKeys : [],
+    };
+    if (!path || item.needsUpdate) {
+      const isNeedsUpdate = Boolean(path && item?.needsUpdate);
+      const reasonLabel = isNeedsUpdate ? "待更新" : "缺图";
+      const label = name + (isNeedsUpdate ? "（待更新）" : "（缺图）");
+      missing.add(label);
+      recordMissingItem({
+        ...baseMeta,
+        reason: isNeedsUpdate ? "needs_update" : "missing_image",
+        reasonLabel,
+        label,
+        hasImage: isNeedsUpdate,
+        canGenerate: Boolean(baseMeta.id && meta.allowGenerate !== false),
+        canClearNeedsUpdate: isNeedsUpdate,
+      });
+    } else {
       if (!refs.has(path)) refs.set(path, []);
-      refs.get(path).push(name);
+      refs.get(path).push({ label: name, meta: baseMeta, allowGenerate: meta.allowGenerate !== false });
     }
   }
   function clearCharacterRefs(item) {
@@ -198,14 +291,106 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       if (resolvedLooks.length > 0) emitShotLookNotes(ch, occurrences, resolvedLooks);
       continue;
     }
-    if (occurrences.some(o => !o.look)) missing.add(ch.name + "（指定造型已失效，请在阅读中重新选择）");
+    if (occurrences.some(o => !o.look)) {
+      const staleLabel = ch.name + "（指定造型已失效，请在阅读中重新选择）";
+      missing.add(staleLabel);
+      const staleBindings = collectUniqueBindings(occurrences, o => !o.look && o.binding?.lookId);
+      recordMissingItem({
+        kind: "character",
+        id: ch.id || "",
+        name: ch.name || "",
+        lookId: staleBindings[0]?.lookId || "",
+        lookLabel: staleBindings[0]?.lookLabel || "",
+        age: "",
+        reason: "stale_look",
+        reasonLabel: "指定造型已失效",
+        label: staleLabel,
+        hasImage: false,
+        canGenerate: false,
+        canClearNeedsUpdate: false,
+        canUnlink: staleBindings.length > 0,
+        unlinkKind: staleBindings.length > 0 ? "reader_binding" : "",
+        unlinkDisabledReason: staleBindings.length > 0 ? "" : "请前往阅读页重新指定该角色的造型",
+        unlinkBindings: staleBindings,
+        unlinkChapterKeys: [],
+      });
+    }
     if (!ch.looks?.length) {
-      check("角色 · " + ch.name, ch);
+      check("角色 · " + ch.name, ch, {
+        kind: "character",
+        id: ch.id || "",
+        name: ch.name || "",
+        lookId: "",
+        lookLabel: "",
+        age: ch.age || "",
+        unlinkDisabledReason: "该角色为本章出场核心角色，如需移出本章请前往资产定妆处理",
+      });
       characters.push(ch);
       continue;
     }
-    if (!looks.length && !occurrences.some(o => !o.look)) missing.add(ch.name + "（缺少正式造型）");
-    for (const look of looks) check([ch.name, look.label, look.age].filter(Boolean).join(" · "), look);
+    if (!looks.length && !occurrences.some(o => !o.look)) {
+      const noLookLabel = ch.name + "（缺少正式造型）";
+      missing.add(noLookLabel);
+      recordMissingItem({
+        kind: "character",
+        id: ch.id || "",
+        name: ch.name || "",
+        lookId: "",
+        lookLabel: "",
+        age: ch.age || "",
+        reason: "no_formal_look",
+        reasonLabel: "缺少正式造型",
+        label: noLookLabel,
+        hasImage: false,
+        canGenerate: false,
+        canClearNeedsUpdate: false,
+        canUnlink: false,
+        unlinkKind: "",
+        unlinkDisabledReason: "该角色尚未创建正式造型，请前往资产定妆添加",
+        unlinkBindings: [],
+        unlinkChapterKeys: [],
+      });
+    }
+    const realLooks = (ch.looks || []).filter(l => l && !isBaseModelLook(l));
+    const fallbackLook = realLooks.find(l => l.id === ch.activeLookId) || realLooks[0] || null;
+    for (const look of looks) {
+      const hasOtherRealLook = realLooks.some(l => l.id !== look.id);
+      const lookBindings = collectUniqueBindings(occurrences, o => o.binding?.lookId === look.id);
+      const unlinkChapterKeys = keys.filter(k => look.chapterKeys?.includes(k) || look.preferredChapters?.includes(k));
+      const hasOtherLinkedLook = realLooks.some(l => l.id !== look.id && keys.some(k => l.chapterKeys?.includes(k) || l.preferredChapters?.includes(k)));
+      const canUnlinkLink = unlinkChapterKeys.length > 0 && hasOtherRealLook && (hasOtherLinkedLook || Boolean(fallbackLook && fallbackLook.id !== look.id));
+      const canUnlinkBinding = lookBindings.length > 0;
+      let canUnlink = false;
+      let unlinkKind = "";
+      let unlinkDisabledReason = "";
+      if (canUnlinkLink) {
+        canUnlink = true;
+        unlinkKind = canUnlinkBinding ? "both" : "chapter_link";
+      } else if (canUnlinkBinding && unlinkChapterKeys.length === 0) {
+        canUnlink = true;
+        unlinkKind = "reader_binding";
+      } else if (!hasOtherRealLook) {
+        unlinkDisabledReason = "这是该角色的唯一造型，无法移除关联；请补图或保留当前图";
+      } else if (unlinkChapterKeys.length > 0 && fallbackLook?.id === look.id) {
+        unlinkDisabledReason = "这是该角色的默认造型，无法直接移除；请先补图或在资产定妆切换默认造型";
+      } else {
+        unlinkDisabledReason = "该造型由正文语境自动匹配，可在阅读页重新指定其他造型";
+      }
+      check([ch.name, look.label, look.age].filter(Boolean).join(" · "), look, {
+        kind: "character",
+        id: ch.id || "",
+        name: ch.name || "",
+        lookId: look.id || "",
+        lookLabel: look.label || "",
+        age: look.age || ch.age || "",
+        allowGenerate: Boolean(look.id),
+        canUnlink,
+        unlinkKind,
+        unlinkDisabledReason,
+        unlinkBindings: lookBindings,
+        unlinkChapterKeys,
+      });
+    }
     const active = looks[0];
     if (!active) continue;
     characters.push({ ...ch, looks, activeLookId: active.id, appearance: active.appearance, refSpecs: active.refSpecs });
@@ -220,7 +405,15 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       if (path && !prop.needsUpdate) props.push(prop);
       continue;
     }
-    check("道具 · " + prop.name, prop);
+    check("道具 · " + prop.name, prop, {
+      kind: "prop",
+      id: prop.id || "",
+      name: prop.name || "",
+      lookId: "",
+      lookLabel: "",
+      age: "",
+      unlinkDisabledReason: "该道具为本章必选核心道具，如需移出本章请前往资产定妆处理",
+    });
     props.push(prop);
   }
   for (const scene of (kit.scenes || []).filter(relevant)) {
@@ -252,7 +445,22 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       const entry = queue.pop();
       if (await checkImage(entry.path)) continue;
       if (entry.required) {
-        entry.targets.forEach(n => missing.add(n + "（图片无法读取）"));
+        entry.targets.forEach((target) => {
+          const n = typeof target === "string" ? target : target.label;
+          const label = n + "（图片无法读取）";
+          missing.add(label);
+          if (target && typeof target === "object" && target.meta) {
+            recordMissingItem({
+              ...target.meta,
+              reason: "unreadable",
+              reasonLabel: "图片无法读取",
+              label,
+              hasImage: true,
+              canGenerate: Boolean(target.meta.id && target.allowGenerate !== false),
+              canClearNeedsUpdate: false,
+            });
+          }
+        });
       } else if (entry.kind === "character") {
         entry.targets.forEach(({ charItem, look, isActive, recordCharFallback }) => {
           if (look) {
@@ -273,7 +481,7 @@ export async function prepareComicAssets(cd, kit, checkImage = readableImage) {
       }
     }
   }));
-  return { missing: [...missing], characterFallbacks, sceneFallbacks, characters, props, scenes, shotLookNotes: [...notes] };
+  return { missing: [...missing], missingItems, characterFallbacks, sceneFallbacks, characters, props, scenes, shotLookNotes: [...notes] };
 }
 
 export function comicAssetKey(input) {

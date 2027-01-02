@@ -660,6 +660,7 @@ export function renderComicStoryboard(host, {
   assetKit = null,
   modRes = {},
   onGoTab = null,
+  onKitUpdated = null,
   onImportNovel = null,
   onTreeRefresh = null,
   onStatusChange = null,
@@ -723,6 +724,9 @@ export function renderComicStoryboard(host, {
     quoteSeq: 0,
     pollTimer: null,
     autoSaveTimer: null,
+    fixingAssets: new Set(),
+    activeAssetGenKeys: new Map(),
+    assetGenPollTimer: null,
   };
 
   const root = el("div", { class: "csb-shell" });
@@ -1077,6 +1081,7 @@ export function renderComicStoryboard(host, {
   function getReadinessStatus() {
     const issues = [];
     let staleLook = false;
+    let missingItems = [];
     if (chapterData?.readerLookError) {
       issues.push("无法读取本章造型关联，请先在阅读页检查角色造型设置");
       staleLook = true;
@@ -1085,9 +1090,12 @@ export function renderComicStoryboard(host, {
     if (!st.kit) {
       issues.push("当前项目尚未关联或创建角色资产库");
     } else if (prep) {
+      if (Array.isArray(prep.missingItems)) {
+        missingItems = prep.missingItems;
+      }
       if (Array.isArray(prep.missing) && prep.missing.length > 0) {
         issues.push(...prep.missing);
-        if (prep.missing.some((m) => String(m).includes("造型已失效"))) {
+        if (prep.missing.some((m) => String(m).includes("造型已失效")) || missingItems.some((m) => m.reason === "stale_look")) {
           staleLook = true;
         }
       } else if (!prep.characters.length && !prep.props.length && !prep.scenes.length) {
@@ -1097,10 +1105,351 @@ export function renderComicStoryboard(host, {
     return {
       blocked: issues.length > 0,
       issues,
+      missingItems,
       staleLook,
       characterFallbacks: Array.isArray(prep?.characterFallbacks) ? prep.characterFallbacks : [],
       sceneFallbacks: Array.isArray(prep?.sceneFallbacks) ? prep.sceneFallbacks : [],
     };
+  }
+
+  function blockingItemKey(item) {
+    return [item?.kind || "", item?.id || "", item?.lookId || "", item?.reason || ""].join(":");
+  }
+
+  function blockingItemDisplayName(item) {
+    const parts = [item?.name, item?.lookLabel, item?.age].map((s) => String(s || "").trim()).filter(Boolean);
+    return parts.join(" · ") || String(item?.label || "未命名资产");
+  }
+
+  function blockingAssetTargetKey(item) {
+    if (item?.kind === "character" && item?.lookId) return `character:${item.id}:${item.lookId}`;
+    return `${item?.kind || ""}:${item?.id || ""}`;
+  }
+
+  function scrollToReadinessWarn() {
+    const warn = root.querySelector(".csb-readiness-warn");
+    if (!warn || typeof warn.scrollIntoView !== "function") return;
+    const reduced = typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    warn.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
+  }
+
+  function stopAssetGenPoll() {
+    if (st.assetGenPollTimer) {
+      clearInterval(st.assetGenPollTimer);
+      st.assetGenPollTimer = null;
+    }
+  }
+
+  function repaintIfSafe() {
+    if (disposed) return;
+    const activeTag = typeof document !== "undefined" ? document.activeElement?.tagName : "";
+    if (!(activeTag === "TEXTAREA" && root.contains(document.activeElement))) {
+      paint();
+    }
+  }
+
+  async function refreshKitAndPrepared(nextKit = null) {
+    const kitId = st.kit?.id || manifest?.assetKitId || "";
+    if (nextKit) {
+      st.kit = nextKit;
+    } else if (kitId) {
+      const kRes = await api("GET", `/api/asset-kits/${encodeURIComponent(kitId)}`).catch(() => null);
+      if (disposed) return;
+      if (kRes?.kit) st.kit = kRes.kit;
+    }
+    if (st.kit) onKitUpdated?.(st.kit);
+    if (st.kit && (chapterData?.adaptationText || "").trim()) {
+      st.prepared = await prepareComicAssets(chapterData, st.kit).catch(() => null);
+    } else {
+      st.prepared = null;
+    }
+    repaintIfSafe();
+  }
+
+  let assetPollInFlight = false;
+  async function pollAssetGenOnce() {
+    if (disposed || assetPollInFlight || st.activeAssetGenKeys.size === 0) {
+      if (st.activeAssetGenKeys.size === 0) stopAssetGenPoll();
+      return;
+    }
+    const kitId = st.kit?.id || manifest?.assetKitId || "";
+    if (!kitId) {
+      st.activeAssetGenKeys.clear();
+      stopAssetGenPoll();
+      return;
+    }
+    assetPollInFlight = true;
+    try {
+      const res = await api("GET", `/api/asset-kits/${encodeURIComponent(kitId)}/batch-generate/status`);
+      if (disposed) return;
+      const job = res?.job || null;
+      const pendingKeys = job?.pendingKeys || {};
+      const failedKeys = job?.failedKeys || {};
+      const allPending = Object.keys(pendingKeys).filter((k) => pendingKeys[k]);
+      const allFailed = Object.keys(failedKeys);
+      const finishedOk = [];
+      let shouldRefresh = false;
+
+      for (const [targetKey, meta] of [...st.activeAssetGenKeys.entries()]) {
+        const stillPending = job?.status === "running" && (
+          Boolean(pendingKeys[targetKey]) ||
+          (meta.matchPrefix && allPending.some((k) => k.startsWith(meta.matchPrefix)))
+        );
+        if (stillPending) continue;
+        st.activeAssetGenKeys.delete(targetKey);
+        shouldRefresh = true;
+        const matchedFailKey = failedKeys[targetKey]
+          ? targetKey
+          : (meta.matchPrefix ? allFailed.find((k) => k.startsWith(meta.matchPrefix)) : "");
+        if (matchedFailKey) {
+          toast(`单张补图失败（${meta.displayName}）：${failedKeys[matchedFailKey]}`, { type: "error" });
+        } else if (job?.status === "stopped") {
+          toast(`已停止补图：${meta.displayName}`, { type: "warn" });
+        } else if (job?.status === "error" && job?.lastError) {
+          toast(`单张补图失败（${meta.displayName}）：${job.lastError}`, { type: "error" });
+        } else {
+          finishedOk.push(meta.displayName);
+        }
+      }
+
+      if (st.activeAssetGenKeys.size === 0) stopAssetGenPoll();
+      if (shouldRefresh) {
+        await refreshKitAndPrepared();
+        if (finishedOk.length > 0 && !disposed) {
+          toast(`✓ 已完成「${finishedOk.join("、")}」定妆补图`);
+        }
+      }
+    } catch {
+      // keep polling on transient local hiccup unless disposed
+    } finally {
+      assetPollInFlight = false;
+    }
+  }
+
+  function ensureAssetGenPoll() {
+    if (disposed || st.activeAssetGenKeys.size === 0) {
+      stopAssetGenPoll();
+      return;
+    }
+    if (!st.assetGenPollTimer) {
+      st.assetGenPollTimer = setInterval(() => { void pollAssetGenOnce(); }, 2000);
+    }
+  }
+
+  function locateBlockingItem(item) {
+    onGoTab?.("assets", {
+      chapterKey: chapterData?.key || "",
+      kind: item?.kind || "",
+      id: item?.id || "",
+      lookId: item?.lookId || "",
+      name: item?.name || "",
+    });
+  }
+
+  async function generateBlockingItem(item) {
+    const kitId = st.kit?.id || manifest?.assetKitId || "";
+    if (!kitId || !item?.id || !item?.kind) {
+      toast("未找到关联资产库，请前往 ③ 资产定妆补齐", { type: "warn" });
+      return;
+    }
+    const targetKey = blockingAssetTargetKey(item);
+    const itemKey = blockingItemKey(item);
+    if (st.activeAssetGenKeys.has(targetKey) || st.fixingAssets.has(itemKey)) return;
+    const displayName = blockingItemDisplayName(item);
+    const styleId = manifest?.defaultStyleId || st.kit?.defaultStyleId || "";
+    const modelRef = st.imgModelRef || "";
+    if (preflightGeneratePermissions({
+      model: modelRef,
+      modelRef,
+      styles: st.catalog.styles,
+      styleIds: styleId ? [styleId] : [],
+      imageCount: 1,
+      actionLabel: `解锁并补图「${displayName}」`,
+      onUnlocked: () => { void generateBlockingItem(item); },
+    })) {
+      return;
+    }
+    const targetPayload = {
+      kind: item.kind,
+      itemId: item.id,
+      ...(item.kind === "character" && item.lookId ? { lookId: item.lookId } : {}),
+    };
+    const matchPrefix = item.kind === "character" && !item.lookId ? `character:${item.id}:` : "";
+    st.fixingAssets.add(itemKey);
+    repaintIfSafe();
+    try {
+      const res = await api("POST", `/api/asset-kits/${encodeURIComponent(kitId)}/batch-generate/start`, {
+        items: [targetPayload],
+        styleId,
+        projectStyleId: manifest?.defaultStyleId || "",
+        modelRef,
+        resolution: st.resolution || "1k",
+        concurrency: 1,
+        skipExisting: item.reason === "unreadable" ? false : true,
+        includeExtraLooks: Boolean(item.lookId),
+      });
+      if (disposed) return;
+      if (res?.kit) st.kit = res.kit;
+      st.activeAssetGenKeys.set(targetKey, { itemKey, displayName, matchPrefix });
+      ensureAssetGenPoll();
+      toast(`⏳ 已提交「${displayName}」单张补图，完成后将自动刷新`);
+    } catch (e) {
+      if (!disposed) {
+        const msg = String(e?.message || "");
+        if (msg.includes("已在生图队列中")) {
+          st.activeAssetGenKeys.set(targetKey, { itemKey, displayName, matchPrefix });
+          ensureAssetGenPoll();
+          toast(`「${displayName}」已在补图队列中，完成后将自动刷新`);
+        } else {
+          const handled = maybeHandleGenerationPermissionError(e, {
+            styles: st.catalog.styles,
+            layouts: st.catalog.layouts,
+            resolution: st.resolution,
+            actionLabel: `解锁并补图「${displayName}」`,
+            onRetry: () => { void generateBlockingItem(item); },
+          });
+          if (!handled) toast(msg || `提交「${displayName}」补图失败`, { type: "error" });
+        }
+      }
+    } finally {
+      st.fixingAssets.delete(itemKey);
+      repaintIfSafe();
+    }
+  }
+
+  async function keepCurrentBlockingImage(item) {
+    const kitId = st.kit?.id || manifest?.assetKitId || "";
+    if (!kitId || !item?.id || !item?.canClearNeedsUpdate || !item?.hasImage) return;
+    const itemKey = blockingItemKey(item);
+    if (st.fixingAssets.has(itemKey)) return;
+    const displayName = blockingItemDisplayName(item);
+    const ok = await confirmModal({
+      title: "保留当前定妆图",
+      message: `确认保留「${displayName}」当前的定妆图并取消「待更新」标记吗？保留后不会覆盖现有图片。`,
+      confirmText: "保留当前图",
+    });
+    if (!ok || disposed) return;
+    st.fixingAssets.add(itemKey);
+    repaintIfSafe();
+    try {
+      const freshRes = await api("GET", `/api/asset-kits/${encodeURIComponent(kitId)}`);
+      if (disposed) return;
+      const freshKit = freshRes?.kit;
+      if (!freshKit) throw new Error("无法读取最新资产库");
+      let payload = null;
+      if (item.kind === "character") {
+        const ch = (freshKit.characters || []).find((c) => c.id === item.id);
+        if (!ch) throw new Error("未在资产库中找到该角色");
+        const copy = JSON.parse(JSON.stringify(ch));
+        if (item.lookId) {
+          const lk = (copy.looks || []).find((l) => l.id === item.lookId);
+          if (!lk) throw new Error("未找到对应造型，请刷新后重试");
+          lk.needsUpdate = false;
+        } else {
+          copy.needsUpdate = false;
+        }
+        payload = { kind: "character", character: copy };
+      } else if (item.kind === "prop") {
+        const pr = (freshKit.props || []).find((p) => p.id === item.id);
+        if (!pr) throw new Error("未在资产库中找到该道具");
+        const copy = JSON.parse(JSON.stringify(pr));
+        copy.needsUpdate = false;
+        payload = { kind: "prop", prop: copy };
+      } else {
+        throw new Error("当前资产类型不支持该操作");
+      }
+      const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kitId)}/items`, payload);
+      if (disposed) return;
+      await refreshKitAndPrepared(saved?.kit || null);
+      toast(`✓ 已保留「${displayName}」当前定妆图`);
+    } catch (e) {
+      if (!disposed) toast(e?.message || `保留「${displayName}」当前图失败`, { type: "error" });
+    } finally {
+      st.fixingAssets.delete(itemKey);
+      repaintIfSafe();
+    }
+  }
+
+  async function unlinkBlockingItem(item) {
+    if (!item?.canUnlink || !item?.unlinkKind) return;
+    const kitId = st.kit?.id || manifest?.assetKitId || "";
+    const itemKey = blockingItemKey(item);
+    if (st.fixingAssets.has(itemKey)) return;
+    const displayName = blockingItemDisplayName(item);
+    const msg = item.unlinkKind === "reader_binding"
+      ? `确定清除「${displayName}」在本章阅读中的手动指定造型吗？清除后将恢复自动匹配，不会删除资产库中的图片或造型。`
+      : item.unlinkKind === "both"
+        ? `确定移除「${displayName}」在本章的关联与手动指定吗？其他章节和原图将完整保留。`
+        : `确定将「${displayName}」从本章关联章节中移除吗？其他章节和原图将完整保留。`;
+    const ok = await confirmModal({
+      title: "移除本章造型关联",
+      message: msg,
+      confirmText: "确认移除",
+    });
+    if (!ok || disposed) return;
+    st.fixingAssets.add(itemKey);
+    repaintIfSafe();
+    try {
+      let nextKit = null;
+      if (item.unlinkKind === "chapter_link" || item.unlinkKind === "both") {
+        if (!kitId) throw new Error("未找到关联资产库");
+        const freshRes = await api("GET", `/api/asset-kits/${encodeURIComponent(kitId)}`);
+        if (disposed) return;
+        const freshKit = freshRes?.kit;
+        const ch = (freshKit?.characters || []).find((c) => c.id === item.id);
+        if (!ch) throw new Error("未在资产库中找到该角色");
+        const copy = JSON.parse(JSON.stringify(ch));
+        const lk = (copy.looks || []).find((l) => l.id === item.lookId);
+        if (!lk) throw new Error("未找到对应造型，请刷新后重试");
+        const dropKeys = new Set(
+          (Array.isArray(item.unlinkChapterKeys) && item.unlinkChapterKeys.length
+            ? item.unlinkChapterKeys
+            : [chapterData?.key, ...(chapterData?.sourceChapters || [])]
+          ).filter(Boolean)
+        );
+        lk.chapterKeys = (lk.chapterKeys || []).filter((k) => !dropKeys.has(k));
+        lk.preferredChapters = (lk.preferredChapters || []).filter((k) => !dropKeys.has(k));
+        const saved = await api("POST", `/api/asset-kits/${encodeURIComponent(kitId)}/items`, {
+          kind: "character",
+          character: copy,
+        });
+        if (disposed) return;
+        nextKit = saved?.kit || null;
+      }
+      if (item.unlinkKind === "reader_binding" || item.unlinkKind === "both") {
+        const bindings = Array.isArray(item.unlinkBindings) ? item.unlinkBindings : [];
+        if (!projectDir) throw new Error("缺少项目目录，无法更新本章造型关联");
+        for (const b of bindings) {
+          const res = await api("PUT", "/api/novel-studio/chapter/reader-look", {
+            dir: projectDir,
+            chapter: b.chapter || "",
+            adaptation: b.adaptation || "",
+            path: b.path || "",
+            kitId: b.kitId || kitId,
+            characterId: b.characterId || item.id,
+            scene: b.scene || "",
+            anchor: b.anchor || "",
+            text: b.text || "",
+            line: Number(b.line || 1),
+            lookId: "",
+          });
+          if (disposed) return;
+          if (res?.edit) {
+            if (!Array.isArray(chapterData.readerLooks)) chapterData.readerLooks = [];
+            chapterData.readerLooks.push(res.edit);
+          }
+        }
+      }
+      await refreshKitAndPrepared(nextKit);
+      toast(`✓ 已移除「${displayName}」的本章关联`);
+    } catch (e) {
+      if (!disposed) toast(e?.message || `移除「${displayName}」关联失败`, { type: "error" });
+    } finally {
+      st.fixingAssets.delete(itemKey);
+      repaintIfSafe();
+    }
   }
 
   async function startNewStoryboardBatch(gateMode = "plan_first") {
@@ -1112,7 +1461,8 @@ export function renderComicStoryboard(host, {
     }
     const readiness = getReadinessStatus();
     if (readiness.blocked) {
-      toast(`请先补齐本章出场资产定妆：${readiness.issues[0]}`, { type: "warn" });
+      scrollToReadinessWarn();
+      toast(`请先处理阻断定妆：${readiness.issues[0]}（可在上方「本章出场资产」一键定位或补图）`, { type: "warn" });
       return;
     }
     const payload = buildComicBatchStartPayload({
@@ -1184,7 +1534,8 @@ export function renderComicStoryboard(host, {
     if (isBatchActive() || st.startingBatch) return;
     const readiness = getReadinessStatus();
     if (readiness.blocked) {
-      toast(`请先补齐本章出场资产定妆：${readiness.issues[0]}`, { type: "warn" });
+      scrollToReadinessWarn();
+      toast(`请先处理阻断定妆：${readiness.issues[0]}（可在上方「本章出场资产」一键定位或补图）`, { type: "warn" });
       return;
     }
     const prog = countSlideProgress();
@@ -1249,7 +1600,8 @@ export function renderComicStoryboard(host, {
     if (!st.batchId || isBatchActive()) return;
     const readiness = getReadinessStatus();
     if (readiness.blocked) {
-      toast(`请先补齐本章出场资产定妆：${readiness.issues[0]}`, { type: "warn" });
+      scrollToReadinessWarn();
+      toast(`请先处理阻断定妆：${readiness.issues[0]}（可在上方「本章出场资产」一键定位或补图）`, { type: "warn" });
       return;
     }
     const slides = getSlides();
@@ -1314,7 +1666,8 @@ export function renderComicStoryboard(host, {
     if (!st.batchId || !st.topicId || st.generatingSlides.has(slideIdx)) return;
     const readiness = getReadinessStatus();
     if (readiness.blocked) {
-      toast(`请先补齐本章出场资产定妆：${readiness.issues[0]}`, { type: "warn" });
+      scrollToReadinessWarn();
+      toast(`请先处理阻断定妆：${readiness.issues[0]}（可在上方「本章出场资产」一键定位或补图）`, { type: "warn" });
       return;
     }
     const sl = getSlides()[slideIdx];
@@ -1771,27 +2124,151 @@ export function renderComicStoryboard(host, {
     }
 
     if (readiness.blocked) {
-      const warnActions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } });
+      const warnTopActions = el("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", alignItems: "center" } });
       if (readiness.staleLook) {
-        warnActions.appendChild(el("button", {
+        warnTopActions.appendChild(el("button", {
           type: "button",
           class: "btn btn-sm",
           onClick: () => onGoTab?.("read"),
         }, "📖 检查阅读造型"));
       }
-      warnActions.appendChild(el("button", {
+      warnTopActions.appendChild(el("button", {
         type: "button",
-        class: "btn btn-sm btn-primary",
+        class: "btn btn-sm" + (readiness.missingItems.length ? "" : " btn-primary"),
         onClick: () => onGoTab?.("assets", chapterData.key || ""),
       }, "🎭 前往 ③ 资产定妆补齐"));
 
-      strip.appendChild(el("div", { class: "csb-readiness-warn" },
-        el("div", { class: "col", style: { gap: "3px", flex: "1", minWidth: "220px" } },
-          el("strong", null, "⚠ 需先补齐以下资产定妆图，才可启动新分镜生图："),
-          el("span", null, readiness.issues.join("；"))
-        ),
-        warnActions
-      ));
+      if (readiness.missingItems.length > 0) {
+        const rowsHost = el("div", { class: "col", style: { gap: "6px", width: "100%" } });
+        for (const item of readiness.missingItems) {
+          const itemKey = blockingItemKey(item);
+          const targetKey = blockingAssetTargetKey(item);
+          const isGen = st.activeAssetGenKeys.has(targetKey);
+          const isBusy = st.fixingAssets.has(itemKey) || isGen;
+          const kindLabel = item.kind === "prop" ? "道具" : (item.kind === "scene" ? "场景" : "角色");
+          const isErr = item.reason === "missing_image" || item.reason === "unreadable" || item.reason === "stale_look";
+          const badgeStyle = {
+            padding: "1px 7px",
+            borderRadius: "999px",
+            fontSize: "11px",
+            fontWeight: "600",
+            whiteSpace: "nowrap",
+            background: isErr ? "rgba(220, 38, 38, 0.12)" : "rgba(217, 119, 6, 0.16)",
+            color: isErr ? "#b91c1c" : "#92400e",
+            border: isErr ? "1px solid rgba(220, 38, 38, 0.25)" : "1px solid rgba(217, 119, 6, 0.3)",
+          };
+
+          const rowMeta = el("div", {
+            class: "row",
+            style: { gap: "6px", alignItems: "center", flexWrap: "wrap", minWidth: "0", flex: "1 1 220px" },
+          });
+          appendSafe(rowMeta,
+            el("span", {
+              style: {
+                padding: "1px 6px",
+                borderRadius: "5px",
+                fontSize: "11px",
+                background: "rgba(35, 31, 27, 0.06)",
+                color: "#574d42",
+                whiteSpace: "nowrap",
+              },
+            }, kindLabel),
+            el("strong", { style: { fontSize: "12.5px", color: "#231f1b" } }, item.name || "未命名资产"),
+            item.lookLabel
+              ? el("span", { style: { fontSize: "12px", color: "#6b5842" } }, item.age ? `${item.lookLabel} · ${item.age}` : item.lookLabel)
+              : (item.age ? el("span", { style: { fontSize: "12px", color: "#6b5842" } }, item.age) : null),
+            el("span", { style: badgeStyle }, item.reasonLabel || "待处理")
+          );
+
+          const rowBtns = el("div", {
+            class: "row",
+            style: { gap: "5px", alignItems: "center", flexWrap: "wrap" },
+          });
+          appendSafe(rowBtns,
+            el("button", {
+              type: "button",
+              class: "btn btn-sm",
+              title: "跳转到资产定妆并定位该角色或造型",
+              onClick: () => locateBlockingItem(item),
+            }, "去定位该造型"),
+            item.canGenerate
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm btn-primary",
+                  disabled: isBusy,
+                  title: isGen ? "正在后台生成定妆图，完成后将自动刷新" : "直接触发该条资产的单张定妆补图",
+                  onClick: () => { void generateBlockingItem(item); },
+                }, isGen ? "⏳ 补图中…" : "单张补图")
+              : null,
+            (item.canClearNeedsUpdate && item.hasImage)
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  disabled: isBusy,
+                  title: "保留现有定妆图并取消待更新标记",
+                  onClick: () => { void keepCurrentBlockingImage(item); },
+                }, "保留当前图")
+              : null,
+            item.canUnlink
+              ? el("button", {
+                  type: "button",
+                  class: "btn btn-sm",
+                  disabled: isBusy,
+                  title: item.unlinkKind === "reader_binding"
+                    ? "清除本章阅读中的手动指定造型并恢复自动匹配"
+                    : "移除该造型与本章的关联（不影响其他章节和原图）",
+                  onClick: () => { void unlinkBlockingItem(item); },
+                }, "移除关联")
+              : (item.unlinkDisabledReason
+                ? el("button", {
+                    type: "button",
+                    class: "btn btn-sm",
+                    disabled: true,
+                    title: item.unlinkDisabledReason,
+                  }, "移除关联")
+                : null)
+          );
+
+          rowsHost.appendChild(el("div", {
+            class: "row",
+            style: {
+              gap: "8px 12px",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              padding: "7px 10px",
+              borderRadius: "8px",
+              background: "#fffdf9",
+              border: "1px solid rgba(217, 119, 6, 0.25)",
+            },
+          }, rowMeta, rowBtns));
+        }
+
+        const extraIssues = readiness.issues.filter((msg) => !readiness.missingItems.some((m) => m.label === msg));
+        const warnBox = el("div", {
+          class: "csb-readiness-warn",
+          style: { flexDirection: "column", alignItems: "stretch", gap: "8px" },
+        });
+        appendSafe(warnBox,
+          el("div", { class: "row", style: { justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", width: "100%" } },
+            el("strong", null, `⚠ 需先处理以下 ${readiness.missingItems.length} 项资产定妆问题，才可启动分镜生图：`),
+            warnTopActions
+          ),
+          extraIssues.length > 0
+            ? el("span", { style: { fontSize: "12px" } }, extraIssues.join("；"))
+            : null,
+          rowsHost
+        );
+        strip.appendChild(warnBox);
+      } else {
+        strip.appendChild(el("div", { class: "csb-readiness-warn" },
+          el("div", { class: "col", style: { gap: "3px", flex: "1", minWidth: "220px" } },
+            el("strong", null, "⚠ 需先补齐以下资产定妆图，才可启动新分镜生图："),
+            el("span", null, readiness.issues.join("；"))
+          ),
+          warnTopActions
+        ));
+      }
     } else if (readiness.characterFallbacks.length > 0 || readiness.sceneFallbacks.length > 0) {
       const infoParts = [];
       if (readiness.characterFallbacks.length > 0) {
@@ -2490,6 +2967,7 @@ export function renderComicStoryboard(host, {
     disposed = true;
     unregSave();
     stopPoll();
+    stopAssetGenPoll();
     clearAutoSaveTimer();
     if (st.dirtySlides && st.batchId && st.workingItem) {
       const mergedItems = mergeWorkingItemIntoBatchItems(st.detail?.batch?.items, st.workingItem);
