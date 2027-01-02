@@ -142,6 +142,33 @@ func TestViralCoverNegCacheClearAndWechatReferer_918(t *testing.T) {
 	if rrForce.Code != http.StatusOK {
 		t.Fatalf("expected 200 from force deep-fetch, got %d: %s", rrForce.Code, rrForce.Body.String())
 	}
+	// Wait for the spawned background direct deep-fetch goroutine to finish before
+	// closing upstream/DB and removing t.TempDir() (avoids macOS RemoveAll race).
+	var forceResp struct {
+		Job struct {
+			ID string `json:"id"`
+		} `json:"job"`
+	}
+	if err := json.Unmarshal(rrForce.Body.Bytes(), &forceResp); err != nil {
+		t.Fatalf("decode deep-fetch response: %v", err)
+	}
+	if jobID := strings.TrimSpace(forceResp.Job.ID); jobID != "" {
+		radar := srv.viralRadar()
+		defer func() {
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				j, err := radar.GetDeepFetchJob(jobID)
+				if err != nil || j == nil || j.FinishedAt != "" ||
+					j.Status == viral.DeepFetchStatusDone ||
+					j.Status == viral.DeepFetchStatusError ||
+					j.Status == viral.DeepFetchStatusCanceled {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			_, _ = radar.CancelDeepFetchJob(jobID)
+		}()
+	}
 	if _, neg := getViralCoverNegStatus(coverURL); neg {
 		t.Fatalf("expected force=true deep-fetch to clear neg cache for post coverURL")
 	}

@@ -50,8 +50,8 @@ type vaultSummary struct {
 }
 
 func sameVaultPath(a, b string) bool {
-	ca := filepath.Clean(strings.TrimSpace(a))
-	cb := filepath.Clean(strings.TrimSpace(b))
+	ca := resolveVaultComparePath(a)
+	cb := resolveVaultComparePath(b)
 	if ca == "" || cb == "" {
 		return false
 	}
@@ -59,6 +59,38 @@ func sameVaultPath(a, b string) bool {
 		return strings.EqualFold(ca, cb)
 	}
 	return ca == cb
+}
+
+func resolveVaultComparePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(trimmed)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var suffix []string
+	cur := cleaned
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+			parts := make([]string, 0, len(suffix)+1)
+			parts = append(parts, resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		cur = parent
+	}
 }
 
 func defaultArticleVaultDir(st settings.Settings) string {

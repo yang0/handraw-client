@@ -1271,7 +1271,7 @@ func (s *Server) downloadPrivateResourceCover(ctx context.Context, remoteURL str
 	if !isRemoteResourceImageURL(remoteURL) {
 		return ""
 	}
-	raw, err := s.Site.Get(ctx, remoteURL)
+	raw, err := s.Site.GetBytes(ctx, remoteURL)
 	if err != nil || len(raw) == 0 || len(raw) > 15<<20 {
 		return ""
 	}
